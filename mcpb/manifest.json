@@ -1,0 +1,20 @@
+{
+  "manifest_version": "0.3",
+  "name": "chatex",
+  "display_name": "Chatex",
+  "version": "0.0.0",
+  "description": "Read and answer your Telegram chats, and manage auto-replies, through the Chatex app.",
+  "long_description": "Chatex connects Claude to the Chatex app on this computer. Your Telegram login stays in the app. This extension only passes requests to it and starts it when it is closed.\n\nOpen Chatex and sign in with the QR code before you use it.",
+  "author": { "name": "evgenii-chopei" },
+  "repository": { "type": "git", "url": "https://github.com/evgenii-chopei/chatex.git" },
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/server/index.js"], "env": {} }
+  },
+  "tools_generated": true,
+  "prompts_generated": true,
+  "keywords": ["telegram", "chat", "auto-reply"],
+  "compatibility": { "platforms": ["darwin", "win32", "linux"], "runtimes": { "node": ">=18.0.0" } }
+}

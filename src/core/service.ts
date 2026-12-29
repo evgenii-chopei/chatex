@@ -1,0 +1,449 @@
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { z } from 'zod'
+import { PROTECTED_CHATS, fillTemplate, pickRule } from './rules'
+import type { Access, Activity, Message, Messenger, Rule, State, Waiting } from './types'
+
+const MAX_ACTIVITY = 2000
+const MAX_WAITING = 200
+/** Safety net against reply loops and Telegram's spam limits. */
+export const MAX_AUTO_REPLIES_PER_HOUR = 30
+/** Messages older than this arrived while the app was off. Answering them now would look odd. */
+const STALE_MS = 5 * 60_000
+
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM')
+
+export const ruleInput = z.object({
+  id: z.string().optional(),
+  name: z.string().trim().min(1).max(80),
+  enabled: z.boolean().default(true),
+  people: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
+  groups: z.boolean().default(false),
+  keywords: z.array(z.string().trim().min(1)).default([]),
+  hours: z.object({ from: time, to: time }).nullable().default(null),
+  delaySeconds: z.number().int().min(0).max(3600).default(20),
+  /** Defaults to an hour for fixed texts and to none for Claude, so a conversation can continue. */
+  cooldownMinutes: z.number().int().min(0).max(10080).optional(),
+  action: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('text'), text: z.string().trim().min(1).max(4096) }),
+    z.object({ type: z.literal('claude'), instructions: z.string().trim().max(4000).default('') }),
+  ]),
+})
+export type RuleInput = z.input<typeof ruleInput>
+
+type Actor = 'claude' | 'you'
+
+/**
+ * The heart of the app. The window and Claude both act through it, so both see the same
+ * rules, queue and history.
+ *
+ * Events: "change" after any state change, "update" when Claude has news for the user.
+ */
+export class ChatService extends EventEmitter {
+  private messenger: Messenger | null = null
+  private pending = new Map<string, NodeJS.Timeout>()
+  private lastReply = new Map<string, number>()
+  private recentAuto: number[] = []
+
+  constructor(
+    readonly state: State,
+    private save: (s: State) => void,
+    private now: () => Date = () => new Date(),
+  ) {
+    super()
+    this.setMaxListeners(100)
+    // Cooldowns must survive a restart, so rebuild them from the history.
+    for (const a of state.activity) {
+      if (a.chatId && a.ruleId && (a.kind === 'auto_reply' || a.kind === 'queued')) {
+        const key = `${a.ruleId}:${a.chatId}`
+        this.lastReply.set(key, Math.max(a.at, this.lastReply.get(key) ?? 0))
+      }
+    }
+  }
+
+  attach(messenger: Messenger) {
+    this.messenger = messenger
+    messenger.onMessage((m) => this.handle(m))
+  }
+
+  detach() {
+    this.messenger = null
+    for (const t of this.pending.values()) clearTimeout(t)
+    this.pending.clear()
+  }
+
+  // ---- chats ----
+
+  private get chat(): Messenger {
+    if (!this.messenger) throw new Error('Telegram is not connected. Open Chatex and sign in first.')
+    return this.messenger
+  }
+
+  /** For the window, where the user picks from all their chats. */
+  listChats(opts: { query?: string; limit: number }) {
+    return this.chat.listChats({ ...opts, allow: (id) => !PROTECTED_CHATS.has(id) })
+  }
+
+  /** The one place that decides whether Claude may see or write to a chat. */
+  claudeMay(chatId: string): boolean {
+    if (PROTECTED_CHATS.has(chatId)) return false
+    const { mode, chats } = this.state.settings.access
+    return mode === 'all' || chats.some((c) => c.id === chatId) === (mode === 'only')
+  }
+
+  private assertClaudeMay(chatId: string) {
+    assertAllowed(chatId)
+    if (!this.claudeMay(chatId)) {
+      throw new Error('The user has not given Claude access to this chat. They can change that in the Claude tab of Chatex.')
+    }
+  }
+
+  async claudeListChats(opts: { query?: string; limit?: number; unreadOnly?: boolean } = {}) {
+    const { query, unreadOnly, limit = 30 } = opts
+    return this.chat.listChats({ query, unreadOnly, limit, allow: (id) => this.claudeMay(id) })
+  }
+
+  async claudeReadChat(chatId: string, opts: { limit?: number; beforeId?: string } = {}) {
+    this.assertClaudeMay(chatId)
+    return this.chat.readChat(chatId, { ...opts, limit: opts.limit ?? 30 })
+  }
+
+  async claudeSearch(query: string, opts: { chatId?: string; limit?: number } = {}) {
+    const { chatId, limit = 30 } = opts
+    if (chatId) this.assertClaudeMay(chatId)
+    const { mode, chats } = this.state.settings.access
+    let found: Message[]
+    if (!chatId && mode === 'only') {
+      // A search across everything could fill its limit with chats Claude may not see.
+      found = []
+      for (const c of chats) found.push(...(await this.chat.search(query, { chatId: c.id, limit })))
+      found = found.sort((a, b) => b.at - a.at).slice(0, limit)
+    } else {
+      found = await this.chat.search(query, { chatId, limit })
+    }
+    return found.filter((m) => this.claudeMay(m.chatId) && !PROTECTED_CHATS.has(m.senderId))
+  }
+
+  /** Claude sends a message. With approval turned on it becomes a draft instead. */
+  async claudeSend(input: { chatId: string; text: string; replyToId?: string }) {
+    this.assertClaudeMay(input.chatId)
+    if (this.state.settings.approveClaude) {
+      const item = this.hold(input.chatId, await this.chat.title(input.chatId), input.text)
+      return { status: 'waiting_for_approval' as const, id: item.id }
+    }
+    const sent = await this.chat.send(input.chatId, input.text, { replyToId: input.replyToId })
+    this.settle(input.chatId)
+    this.log({
+      kind: 'claude_reply',
+      by: 'claude',
+      summary: `Claude wrote to ${sent.chatTitle}`,
+      chatId: input.chatId,
+      chatTitle: sent.chatTitle,
+      outgoing: input.text,
+    })
+    return { status: 'sent' as const, messageId: sent.id }
+  }
+
+  // ---- queue ----
+
+  private hold(chatId: string, chatTitle: string, draft: string, from?: Waiting): Waiting {
+    const item: Waiting = { ...from, id: from?.id ?? randomUUID(), at: Date.now(), kind: 'for_you', chatId, chatTitle, draft }
+    this.state.waiting = [...this.state.waiting.filter((w) => w.id !== item.id), item]
+    this.changed()
+    return item
+  }
+
+  private take(id: string): Waiting {
+    const item = this.state.waiting.find((w) => w.id === id)
+    if (!item) throw new Error('That item is no longer waiting. It was answered or dismissed.')
+    return item
+  }
+
+  private drop(id: string) {
+    this.state.waiting = this.state.waiting.filter((w) => w.id !== id)
+  }
+
+  async answer(id: string, text: string, by: Actor) {
+    const item = this.take(id)
+    if (by === 'claude') {
+      this.assertClaudeMay(item.chatId)
+      if (item.kind === 'for_you') throw new Error('This draft is waiting for the user, not for Claude.')
+      if (this.state.settings.approveClaude) {
+        this.hold(item.chatId, item.chatTitle, text, item)
+        return { status: 'waiting_for_approval' as const, id }
+      }
+    }
+    // Take it off the queue before sending, so two answers can't both go out.
+    this.drop(id)
+    try {
+      await this.chat.send(item.chatId, text, { replyToId: item.incoming?.id })
+    } catch (e) {
+      this.state.waiting.push(item)
+      this.changed()
+      throw e
+    }
+    this.log({
+      kind: 'claude_reply',
+      by,
+      summary: by === 'claude' ? `Claude answered ${item.chatTitle}` : `You approved a reply to ${item.chatTitle}`,
+      chatId: item.chatId,
+      chatTitle: item.chatTitle,
+      incoming: item.incoming?.text,
+      outgoing: text,
+    })
+    return { status: 'sent' as const }
+  }
+
+  dismiss(id: string, by: Actor, reason?: string) {
+    const item = this.take(id)
+    if (by === 'claude') this.assertClaudeMay(item.chatId)
+    if (by === 'claude' && item.kind === 'for_you') throw new Error('Only the user can dismiss a draft.')
+    this.drop(id)
+    this.log({
+      kind: 'dismissed',
+      by,
+      summary: `${by === 'claude' ? 'Claude' : 'You'} skipped ${item.chatTitle}${reason ? `: ${reason}` : ''}`,
+      chatId: item.chatId,
+      chatTitle: item.chatTitle,
+      incoming: item.incoming?.text,
+    })
+  }
+
+  waitingForClaude(): Waiting[] {
+    return this.state.waiting.filter((w) => w.kind === 'for_claude' && this.claudeMay(w.chatId))
+  }
+
+  /** Resolves as soon as something is waiting for Claude, or with [] after the timeout. */
+  waitForClaude(timeoutMs: number): Promise<Waiting[]> {
+    const ready = () => this.waitingForClaude()
+    if (ready().length) return Promise.resolve(ready())
+    return new Promise((resolve) => {
+      const done = (items: Waiting[]) => {
+        clearTimeout(timer)
+        this.off('change', check)
+        resolve(items)
+      }
+      const check = () => ready().length && done(ready())
+      const timer = setTimeout(() => done([]), timeoutMs)
+      this.on('change', check)
+    })
+  }
+
+  // ---- rules and settings ----
+
+  /** Claude does not learn about rules that name a chat it may not see. */
+  claudeRules(): Rule[] {
+    return this.state.rules.filter((r) => r.people.every((p) => this.claudeMay(p.id)))
+  }
+
+  /** With an id, changes only the given fields of that rule. Without one, adds a new rule. */
+  saveRule(input: Partial<RuleInput>, by: Actor): Rule {
+    const visible = by === 'claude' ? this.claudeRules() : this.state.rules
+    const existing = input.id ? visible.find((r) => r.id === input.id) : undefined
+    if (input.id && !existing) throw new Error(`No rule with id ${input.id}`)
+    const parsed = ruleInput.parse({ ...existing, ...input })
+    for (const p of parsed.people) {
+      assertAllowed(p.id)
+      if (by === 'claude') this.assertClaudeMay(p.id)
+      else if (parsed.action.type === 'claude' && !this.claudeMay(p.id)) {
+        throw new Error(`Claude has no access to ${p.name}. Allow it in the Claude tab, or send a fixed message instead.`)
+      }
+    }
+    const rule: Rule = {
+      ...parsed,
+      id: existing?.id ?? randomUUID(),
+      cooldownMinutes: parsed.cooldownMinutes ?? (parsed.action.type === 'claude' ? 0 : 60),
+    }
+    // A rule from Claude must not become a way around approval, or a way to write to chats
+    // it has no access to. The user looks at it and switches it on.
+    const reachesHidden = this.state.settings.access.mode !== 'all' && rule.people.length === 0
+    if (by === 'claude' && (this.state.settings.approveClaude || reachesHidden)) rule.enabled = false
+    this.state.rules = existing
+      ? this.state.rules.map((r) => (r.id === rule.id ? rule : r))
+      : [...this.state.rules, rule]
+    if (existing) this.cancelPending((ruleId) => ruleId === rule.id)
+    this.log({
+      kind: 'rule_change',
+      by,
+      ruleId: rule.id,
+      summary: `${by === 'claude' ? 'Claude' : 'You'} ${existing ? 'changed' : 'added'} the rule “${rule.name}”`,
+    })
+    return rule
+  }
+
+  deleteRule(id: string, by: Actor) {
+    const rule = (by === 'claude' ? this.claudeRules() : this.state.rules).find((r) => r.id === id)
+    if (!rule) throw new Error(`No rule with id ${id}`)
+    this.state.rules = this.state.rules.filter((r) => r.id !== id)
+    this.cancelPending((ruleId) => ruleId === id)
+    this.log({ kind: 'rule_change', by, summary: `${by === 'claude' ? 'Claude' : 'You'} deleted the rule “${rule.name}”` })
+  }
+
+  setAutoReply(on: boolean, by: Actor) {
+    if (on && by === 'claude' && this.state.settings.approveClaude) {
+      throw new Error('Approval is on, so only the user can turn auto-replies on, in the Chatex window.')
+    }
+    this.state.settings.autoReply = on
+    if (!on) this.cancelPending(() => true)
+    this.log({ kind: 'rule_change', by, summary: `${by === 'claude' ? 'Claude' : 'You'} turned auto-replies ${on ? 'on' : 'off'}` })
+  }
+
+  /** User only. Claude must not be able to lift its own approval step. */
+  setApproveClaude(on: boolean) {
+    this.state.settings.approveClaude = on
+    this.changed()
+  }
+
+  /** User only, for the same reason. */
+  setAccess(access: Access) {
+    for (const c of access.chats) assertAllowed(c.id)
+    this.state.settings.access = access
+    this.state.waiting = this.state.waiting.filter((w) => w.kind !== 'for_claude' || this.claudeMay(w.chatId))
+    this.changed()
+  }
+
+  // ---- history and updates ----
+
+  claudeActivity(opts: { since?: number; limit?: number } = {}): Activity[] {
+    const visible = new Set(this.claudeRules().map((r) => r.id))
+    // Rule names can hold a person's name, so news about a hidden rule is hidden too.
+    const hidden = new Set(this.state.rules.filter((r) => !visible.has(r.id)).map((r) => r.id))
+    return this.state.activity
+      .filter((a) => a.at >= (opts.since ?? 0) && (!a.chatId || this.claudeMay(a.chatId)) && !(a.ruleId && hidden.has(a.ruleId)))
+      .slice(-(opts.limit ?? 100))
+  }
+
+  activity(opts: { since?: number; limit?: number } = {}): Activity[] {
+    return this.state.activity.filter((a) => a.at >= (opts.since ?? 0)).slice(-(opts.limit ?? 100))
+  }
+
+  async sendUpdate(text: string, alsoTelegram: boolean) {
+    // Saved Messages only ever reaches the user, so approval does not apply.
+    if (alsoTelegram) await this.chat.send('me', text)
+    this.log({ kind: 'update', by: 'claude', summary: text })
+    this.emit('update', text)
+  }
+
+  // ---- auto-reply ----
+
+  private handle(m: Message) {
+    if (m.outgoing) {
+      this.settle(m.chatId)
+      return
+    }
+    if (!this.state.settings.autoReply) return
+    if (this.now().getTime() - m.at > STALE_MS) return
+    // Never hand Claude a chat it may not see. A fixed reply can still answer there.
+    const usable = this.state.rules.filter((r) => r.action.type === 'text' || this.claudeMay(m.chatId))
+    const rule = pickRule(usable, m, this.now())
+    if (!rule) return
+
+    const key = `${rule.id}:${m.chatId}`
+    // While a question is already waiting for Claude, fold follow-ups into it.
+    const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId)
+    if (rule.action.type === 'claude' && open?.incoming) {
+      open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000) }
+      this.changed()
+      return
+    }
+    if (this.inCooldown(rule, key)) return
+    clearTimeout(this.pending.get(key))
+    this.pending.set(
+      key,
+      setTimeout(() => {
+        this.pending.delete(key)
+        void this.run(rule, m, key)
+      }, rule.delaySeconds * 1000),
+    )
+  }
+
+  private inCooldown(rule: Rule, key: string) {
+    const last = this.lastReply.get(key)
+    return last !== undefined && Date.now() - last < rule.cooldownMinutes * 60_000
+  }
+
+  private async run(rule: Rule, m: Message, key: string) {
+    if (rule.action.type === 'claude') {
+      if (!this.claudeMay(m.chatId)) return // access was taken away during the delay
+      this.lastReply.set(key, Date.now())
+      this.state.waiting = [
+        ...this.state.waiting,
+        {
+          id: randomUUID(),
+          at: Date.now(),
+          kind: 'for_claude' as const,
+          chatId: m.chatId,
+          chatTitle: m.chatTitle,
+          incoming: { id: m.id, sender: m.senderName, text: m.text },
+          instructions: rule.action.instructions,
+          ruleName: rule.name,
+        },
+      ].slice(-MAX_WAITING)
+      this.log({
+        kind: 'queued',
+        by: 'rule',
+        ruleId: rule.id,
+        summary: `${m.chatTitle} is waiting for Claude`,
+        chatId: m.chatId,
+        chatTitle: m.chatTitle,
+        incoming: m.text,
+      })
+      return
+    }
+
+    const hourAgo = Date.now() - 3_600_000
+    this.recentAuto = this.recentAuto.filter((t) => t > hourAgo)
+    const base = { by: 'rule' as const, ruleId: rule.id, chatId: m.chatId, chatTitle: m.chatTitle, incoming: m.text }
+    if (this.recentAuto.length >= MAX_AUTO_REPLIES_PER_HOUR) {
+      this.log({ ...base, kind: 'failed', summary: `Held back a reply to ${m.chatTitle}: hourly limit reached` })
+      return
+    }
+    this.recentAuto.push(Date.now())
+    this.lastReply.set(key, Date.now())
+    const text = fillTemplate(rule.action.text, m)
+    try {
+      await this.chat.send(m.chatId, text)
+      this.log({ ...base, kind: 'auto_reply', summary: `“${rule.name}” answered ${m.chatTitle}`, outgoing: text })
+    } catch (e) {
+      this.log({ ...base, kind: 'failed', summary: `Could not answer ${m.chatTitle}: ${(e as Error).message}` })
+    }
+  }
+
+  /** Someone answered this chat, so anything still planned for it is moot. */
+  private settle(chatId: string) {
+    this.cancelPending((_, id) => id === chatId)
+    const left = this.state.waiting.filter((w) => w.chatId !== chatId || w.kind !== 'for_claude')
+    if (left.length !== this.state.waiting.length) {
+      this.state.waiting = left
+      this.changed()
+    }
+  }
+
+  private cancelPending(match: (ruleId: string, chatId: string) => boolean) {
+    for (const [key, timer] of this.pending) {
+      const cut = key.indexOf(':')
+      if (match(key.slice(0, cut), key.slice(cut + 1))) {
+        clearTimeout(timer)
+        this.pending.delete(key)
+      }
+    }
+  }
+
+  private log(a: Omit<Activity, 'id' | 'at'>) {
+    this.state.activity = [...this.state.activity, { ...a, id: randomUUID(), at: Date.now() }].slice(-MAX_ACTIVITY)
+    this.changed()
+  }
+
+  private changed() {
+    this.save(this.state)
+    this.emit('change')
+  }
+}
+
+function assertAllowed(chatId: string) {
+  // Plain ids only. Names and phone numbers could be used to reach a protected chat.
+  if (!/^-?[1-9]\d*$/.test(chatId)) throw new Error(`“${chatId}” is not a chat id. Look it up with list_chats.`)
+  if (PROTECTED_CHATS.has(chatId)) {
+    throw new Error('This chat carries Telegram login codes, so Chatex keeps it off limits.')
+  }
+}

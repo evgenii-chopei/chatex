@@ -1,0 +1,131 @@
+export type ChatKind = 'person' | 'bot' | 'group' | 'channel'
+
+export interface Chat {
+  id: string
+  title: string
+  kind: ChatKind
+  username?: string
+  unread: number
+  lastMessage?: { text: string; at: number; outgoing: boolean }
+}
+
+export interface Message {
+  id: string
+  chatId: string
+  chatTitle: string
+  chatKind: ChatKind
+  senderId: string
+  senderName: string
+  senderIsBot: boolean
+  outgoing: boolean
+  /** The user was mentioned or replied to. */
+  mentioned: boolean
+  text: string
+  at: number
+}
+
+export interface Account {
+  id: string
+  name: string
+  username?: string
+}
+
+export interface ListOptions {
+  query?: string
+  limit: number
+  unreadOnly?: boolean
+  /** Chats that fail this are left out before the limit is applied. */
+  allow?: (chatId: string) => boolean
+}
+
+/** Everything the app needs from a messenger. WhatsApp will be a second implementation. */
+export interface Messenger {
+  readonly name: string
+  listChats(opts: ListOptions): Promise<Chat[]>
+  readChat(chatId: string, opts: { limit: number; beforeId?: string }): Promise<Message[]>
+  search(query: string, opts: { chatId?: string; limit: number }): Promise<Message[]>
+  /** The real name of a chat, never one that Claude supplied. */
+  title(chatId: string): Promise<string>
+  send(chatId: string, text: string, opts?: { replyToId?: string }): Promise<Message>
+  /** Fires for incoming messages and for ones the user sends from any device. */
+  onMessage(handler: (m: Message) => void): void
+}
+
+export type RuleAction =
+  | { type: 'text'; text: string }
+  | { type: 'claude'; instructions: string }
+
+export interface Rule {
+  id: string
+  name: string
+  enabled: boolean
+  /** Empty means everyone. */
+  people: { id: string; name: string }[]
+  /** Answer in groups too, but only when the user is mentioned or replied to. */
+  groups: boolean
+  /** Any of these words, case-insensitive. Empty means any message. */
+  keywords: string[]
+  /** Local time window, "HH:MM". May cross midnight. */
+  hours: { from: string; to: string } | null
+  /** Wait this long first. If the user answers in the meantime, nothing is sent. */
+  delaySeconds: number
+  /** At most one reply per chat in this many minutes. */
+  cooldownMinutes: number
+  action: RuleAction
+}
+
+/** A message waiting for Claude to answer, or a Claude draft waiting for the user. */
+export interface Waiting {
+  id: string
+  at: number
+  kind: 'for_claude' | 'for_you'
+  chatId: string
+  chatTitle: string
+  incoming?: { id: string; sender: string; text: string }
+  instructions?: string
+  draft?: string
+  ruleName?: string
+}
+
+export type ActivityKind =
+  | 'auto_reply'
+  | 'claude_reply'
+  | 'queued'
+  | 'dismissed'
+  | 'rule_change'
+  | 'update'
+  | 'failed'
+
+export interface Activity {
+  id: string
+  at: number
+  kind: ActivityKind
+  by: 'rule' | 'claude' | 'you'
+  summary: string
+  chatId?: string
+  chatTitle?: string
+  incoming?: string
+  outgoing?: string
+  ruleId?: string
+}
+
+/** Which chats Claude may see and write to. Rules and the window are not limited by it. */
+export interface Access {
+  mode: 'all' | 'only' | 'except'
+  /** The chosen chats for "only" and "except". */
+  chats: { id: string; name: string }[]
+}
+
+export interface Settings {
+  autoReply: boolean
+  /** Hold everything Claude writes until the user approves it in the app. */
+  approveClaude: boolean
+  access: Access
+}
+
+export interface State {
+  settings: Settings
+  rules: Rule[]
+  waiting: Waiting[]
+  activity: Activity[]
+}
