@@ -29,7 +29,7 @@ In the Assistant tab you give Claude a name, a character and the chats where you
 - Both of you write from one account, so its messages start with its name. Chatex remembers what it sent and never answers that. A message that starts with the name and a colon also counts as the assistant's.
 - With "Can use the web" on, which is the default, it can search for current facts and open web pages when you ask. For weather, Chatex gets the forecast from [Open-Meteo](https://open-meteo.com) and sends it only the name of the place. Others in the chat can make it search, but not open links. It never gets Telegram tools, MCP servers or your files: Chatex gives it the last 20 messages as text and sends its answer. Search terms go to the web, so it is told to keep private details out of them.
 - It behaves as your alter ego: it picks up your manner from the chat, and everyone in the chosen chats can talk with it. It does not speak for you about plans or promises, and says it is an AI when someone sincerely asks.
-- It reacts with an emoji when it likes a message or does not, with or without an answer. The reaction comes from your account. It never replaces your own, and there are none while answers need your approval.
+- It answers messages that expect an answer. Others may get just an emoji, when it likes them or does not. The reaction comes from your account. It never replaces your own, and there are none while answers need your approval.
 - It sees the last few photos in the chat (up to four). Disappearing photos are never loaded.
 - It uses Claude Sonnet when someone talks to it, and Haiku for reading along and for rules.
 - It runs through background answers and does not depend on the auto-replies switch.
