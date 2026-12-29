@@ -1,7 +1,8 @@
-import type { Chat, ChatKind, ListOptions, Message, Messenger, State } from './types'
+import type { Chat, ChatKind, ListOptions, Message, Messenger, Photo, State } from './types'
 
 const ME = '100'
 const minute = 60_000
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 /** Invented chats for trying the app and for tests, with no Telegram account involved. */
 export class DemoMessenger implements Messenger {
@@ -71,6 +72,11 @@ export class DemoMessenger implements Messenger {
     return this.messages
       .filter((m) => (!opts.chatId || m.chatId === opts.chatId) && m.text.toLowerCase().includes(query.toLowerCase()))
       .slice(0, opts.limit)
+  }
+
+  async photo(chatId: string, messageId: string): Promise<Photo | null> {
+    if (!this.messages.some((m) => m.chatId === chatId && m.id === messageId && m.hasPhoto)) return null
+    return { type: 'image/png', data: Buffer.from(PIXEL, 'base64') }
   }
 
   async title(chatId: string) {

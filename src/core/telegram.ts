@@ -1,5 +1,5 @@
-import { MemoryStorage, TelegramClient, tl, type Dialog, type Message as TgMessage, type Peer } from '@mtcute/node'
-import type { Account, Chat, ChatKind, ListOptions, Message, Messenger } from './types'
+import { MemoryStorage, TelegramClient, Thumbnail, tl, type Dialog, type Message as TgMessage, type Peer } from '@mtcute/node'
+import type { Account, Chat, ChatKind, ListOptions, Message, Messenger, Photo } from './types'
 
 export interface Credentials {
   apiId: number
@@ -29,6 +29,9 @@ const describe = (m: TgMessage): string => {
   return [media, m.text].filter(Boolean).join(' ')
 }
 
+/** Photos set to disappear are left alone: a copy must not go anywhere. */
+const photoOf = (m: TgMessage) => (m.media?.type === 'photo' && !m.media.ttlSeconds ? m.media : null)
+
 const toMessage = (m: TgMessage): Message => ({
   id: String(m.id),
   chatId: String(m.chat.id),
@@ -42,6 +45,7 @@ const toMessage = (m: TgMessage): Message => ({
   mentioned: m.isMention,
   text: describe(m),
   at: m.date.getTime(),
+  ...(photoOf(m) ? { hasPhoto: true } : {}),
 })
 
 const toChat = (d: Dialog): Chat => ({
@@ -89,6 +93,15 @@ class TelegramMessenger implements Messenger {
       ? await this.tg.searchMessages({ query, chatId: Number(opts.chatId), limit: opts.limit })
       : await this.tg.searchGlobal({ query, limit: opts.limit })
     return found.map(toMessage)
+  }
+
+  async photo(chatId: string, messageId: string): Promise<Photo | null> {
+    const [m] = await this.tg.getMessages(Number(chatId), Number(messageId))
+    const photo = m && photoOf(m)
+    if (!photo) return null
+    // 1280 pixels is plenty for reading a photo. The original can be several times bigger.
+    const size = photo.getThumbnail(Thumbnail.THUMB_1280x1280_BOX) ?? photo.getThumbnail(Thumbnail.THUMB_800x800_BOX) ?? photo
+    return { type: 'image/jpeg', data: await this.tg.downloadAsBuffer(size) }
   }
 
   async title(chatId: string) {

@@ -477,8 +477,8 @@ function assistantPage(): Child[] {
   }
 
   return [
-    h('h1', {}, rule ? `Talk with ${who}` : 'Talk with your own assistant'),
-    h('p', { className: 'meta' }, 'Write in Telegram from your own account, and Claude writes back in the same chat. It works out from the conversation when someone is talking to it, and it never answers itself.'),
+    h('h1', {}, rule ? `Talk with ${who}` : 'Talk with your alter ego'),
+    h('p', { className: 'meta' }, 'Write in Telegram from your own account, and your alter ego writes back in the same chat. Everyone there can talk with it, and it sees photos. It works out from the conversation when someone is talking to it, and it never answers itself.'),
     rule && !settings.autoClaude && h('p', { className: 'note' }, 'Background answers are off, so it stays silent. ',
       h('button', { className: 'link', onclick: () => call('setAutoClaude', true) }, 'Turn them on')),
     rule && settings.approveClaude && h('p', { className: 'note' }, 'Each answer waits for your OK in Activity. ',
@@ -488,10 +488,10 @@ function assistantPage(): Child[] {
     h('form', { className: 'editor-form', 'data-keep': true, oninput: () => (dirty = true), onsubmit: save },
       h('label', {}, 'Name', name, h('small', {}, 'Its messages start with this name, because they come from your account.')),
       h('div', { className: 'field' }, h('strong', {}, 'Chats'), picker.el),
-      h('label', {}, 'Character', character, h('small', {}, 'Who it is and how it talks.')),
+      h('label', {}, 'Character', character, h('small', {}, 'Optional. It already picks up your manner from the chat.')),
       h('div', {},
         h('label', { className: 'inline' }, web, 'Can use the web'),
-        h('small', {}, 'It searches for weather, news and other current facts, and opens links you send. It has no access to Telegram, MCP servers or your files.')),
+        h('small', {}, 'It searches for current facts, checks the weather and opens web pages you ask about. It has no access to Telegram, MCP servers or your files.')),
       h('div', { className: 'row' }, h('button', { className: 'primary' }, 'Save'))),
     h('small', {}, 'Claude reads every new message in these chats, which uses your Claude plan. At most 30 answers an hour.'),
   ]

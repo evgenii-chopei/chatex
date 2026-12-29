@@ -21,6 +21,7 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   const t = setInterval(() => {
     if (fs.existsSync(dir + '/hold')) return
     clearInterval(t)
+    if (process.argv.includes('stream-json')) console.log('{"type":"system"}')
     process.stdout.write(fs.readFileSync(dir + '/reply.json', 'utf8'))
   }, 5)
 })`
@@ -182,6 +183,69 @@ it('gives only the assistant the web, opens links only for the user, and never a
   expect(calls().every((c) => c.args.includes('--strict-mcp-config') && !c.args.includes('--mcp-config'))).toBe(true)
   expect(calls().map((c) => c.args.includes('--allowed-tools'))).toEqual([true, false, true, false])
 }, 10_000)
+
+it('shows the assistant photos from the chat, but not rules', async () => {
+  tg.receive('201', '[photo]', { hasPhoto: true })
+  start()
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls()[0].args).not.toContain('stream-json')
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  tg.receive('-301', '[photo] що це?', { outgoing: true, hasPhoto: true })
+  await until(() => expect(tg.sent).toHaveLength(2))
+  const { content } = calls()[1].input.message
+  expect(JSON.parse(content[0].text).history.at(-1)).toMatchObject({ by: 'user', photo: 1 })
+  expect(content[2]).toMatchObject({ type: 'image', source: { type: 'base64', media_type: 'image/png' } })
+})
+
+it('still answers when a photo cannot be loaded', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  tg.photo = async () => { throw new Error('gone') }
+  start()
+  tg.receive('-301', '[photo]', { outgoing: true, hasPhoto: true })
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls()[0].input.history.at(-1).photo).toBeUndefined()
+})
+
+it('reads along with Haiku, and lets Sonnet answer anyone who talks to the assistant', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  start()
+  tg.receive('-301', 'and what do you think?', { sender: 'Sofia Melnyk', senderId: '203' })
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls().map((c) => [c.args[c.args.indexOf('--model') + 1], c.input.addressed])).toEqual([['haiku', 'unclear'], ['sonnet', 'yes']])
+})
+
+it('fetches the forecast when Claude asks for it, then answers from it', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  reply({ action: 'weather', place: 'Ужгород' })
+  start()
+  const asked: string[] = []
+  auto.weather = async (place) => {
+    asked.push(place)
+    reply({ action: 'answer', text: 'Завтра +3, дощ' })
+    return { days: [{ date: '2026-12-30', max: 3 }] }
+  }
+  tg.receive('-301', 'погода завтра в Ужі', { outgoing: true })
+  await until(() => expect(tg.sent).toMatchObject([{ text: 'Bot: Завтра +3, дощ' }]))
+  expect(asked).toEqual(['Ужгород'])
+  const [first, second] = calls()
+  expect(first.args[first.args.indexOf('--json-schema') + 1]).toContain('weather')
+  expect(second.args[second.args.indexOf('--json-schema') + 1]).not.toContain('weather')
+  expect(second.input.weather.days[0].max).toBe(3)
+  expect(first.args[first.args.indexOf('--model') + 1]).toBe('sonnet')
+})
+
+it('tells Claude when the forecast could not be fetched', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  reply({ action: 'weather', place: 'Nowhere' })
+  start()
+  auto.weather = async () => {
+    reply({ action: 'answer', text: 'found by search' })
+    throw new Error('no such place')
+  }
+  tg.receive('-301', 'weather?', { outgoing: true })
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls()[1].input.weather).toEqual({ error: 'no such place' })
+})
 
 it('skips with a reason', async () => {
   reply({ action: 'skip', reason: 'Needs your decision' })

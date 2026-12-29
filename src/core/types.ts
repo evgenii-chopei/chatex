@@ -22,6 +22,13 @@ export interface Message {
   mentioned: boolean
   text: string
   at: number
+  /** It has a photo that can be fetched with `photo`. */
+  hasPhoto?: boolean
+}
+
+export interface Photo {
+  type: 'image/jpeg' | 'image/png'
+  data: Uint8Array
 }
 
 export interface Account {
@@ -44,6 +51,8 @@ export interface Messenger {
   listChats(opts: ListOptions): Promise<Chat[]>
   readChat(chatId: string, opts: { limit: number; beforeId?: string }): Promise<Message[]>
   search(query: string, opts: { chatId?: string; limit: number }): Promise<Message[]>
+  /** The photo in a message, or null if there is none any more. */
+  photo(chatId: string, messageId: string): Promise<Photo | null>
   /** The real name of a chat, never one that Claude supplied. */
   title(chatId: string): Promise<string>
   send(chatId: string, text: string, opts?: { replyToId?: string }): Promise<Message>

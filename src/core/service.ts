@@ -147,6 +147,11 @@ export class ChatService extends EventEmitter {
     return this.chat.readChat(chatId, { ...opts, limit: opts.limit ?? 30 })
   }
 
+  async claudePhoto(chatId: string, messageId: string) {
+    this.assertClaudeMay(chatId)
+    return this.chat.photo(chatId, messageId)
+  }
+
   async claudeSearch(query: string, opts: { chatId?: string; limit?: number } = {}) {
     const { chatId, limit = 30 } = opts
     if (chatId) this.assertClaudeMay(chatId)
