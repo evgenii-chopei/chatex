@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { z } from 'zod'
 import { actionPrompt, actionSchema, doesSomething, parseActions, type Actions, type Powers } from './actions'
+import { MOOD_NAMES, type MoodName } from './mood'
 import type { ReadableFile } from './documents'
 import type { LinkPreview, Message, Photo } from './types'
 
@@ -40,6 +41,10 @@ export interface Question {
   addressed: 'yes' | 'unclear'
   /** The user's local date, time and time zone. */
   now: string
+  /** How the assistant feels right now. */
+  mood?: string
+  /** How many of the last messages the assistant wrote. */
+  yourShare?: string
   /** Its latest reactions in this chat, so it does not repeat itself. */
   recentReactions?: string[]
   /** Notes about this chat. Missing when memory is off. */
@@ -66,7 +71,7 @@ const answer = z.union([
 export const REACTIONS = [
   '👍', '👎', '❤', '🔥', '👏', '😁', '🤣', '🤔', '🤯', '😱', '😢', '💔', '🎉', '🤩', '🙏', '👌', '💯', '🥱', '😴', '🤨', '😐', '😭', '😡', '👀', '🤝', '🫡', '😎', '🗿', '🤷',
   '🥰', '😍', '🤗', '😇', '🤪', '🥴', '🤓', '😨', '😈', '👻', '👾', '🙈', '🙉', '🙊', '🦄', '🐳', '🕊', '🌚', '⚡', '🏆', '🍾', '🍓', '🍌', '🌭', '💅', '✍', '🆒', '🎃', '🎄', '🎅'] as const
-export type Answer = z.infer<typeof answer> & { reaction?: (typeof REACTIONS)[number]; actions: Actions }
+export type Answer = z.infer<typeof answer> & { reaction?: (typeof REACTIONS)[number]; mood?: MoodName; actions: Actions }
 
 export type ClaudeState = 'missing' | 'signed_out' | 'ready' | 'unknown'
 export interface ClaudeStatus {
@@ -91,14 +96,16 @@ const SIGN_IN = 'Claude Code is not signed in. Run “claude auth login” in a 
 /** How often Claude may look into the old messages for one answer. */
 export const MAX_RECALLS = 3
 
-const schema = (weather: boolean, recall: boolean, memory: boolean, reactions: boolean, powers: Powers, canSpeak: boolean) =>
+const schema = (weather: boolean, recall: boolean, memory: boolean, alterEgo: boolean, reactions: boolean, powers: Powers, canSpeak: boolean) =>
   JSON.stringify({
     type: 'object',
     properties: {
+      ...(alterEgo ? { read: { type: 'string', description: 'First, for yourself, in one or two short sentences: who is talking to whom, what they really mean (a joke, irony, teasing, annoyance, an offer of peace), and what a person in your place would do now.' } } : {}),
       action: { type: 'string', enum: ['answer', 'skip', 'ignore', ...(weather ? ['weather'] : []), ...(recall ? ['recall'] : [])] },
       text: { type: 'string', description: 'The message to send, for "answer".' },
       reason: { type: 'string', description: 'For "skip": one short sentence for the user about why they should handle it.' },
       ...(reactions ? { reaction: { type: 'string', enum: REACTIONS, description: 'An emoji to put on the incoming message. Leave it out for no reaction.' } } : {}),
+      ...(alterEgo ? { mood: { type: 'string', enum: MOOD_NAMES, description: 'Only when these messages really change how you feel: your new mood.' } } : {}),
       ...(weather ? { place: { type: 'string', description: 'For "weather": the town.' } } : {}),
       ...(recall
         ? {
@@ -109,7 +116,7 @@ const schema = (weather: boolean, recall: boolean, memory: boolean, reactions: b
       ...(memory ? { remember: { type: 'boolean', description: 'true when someone just asked you to remember or forget something. Your notes are then updated right away.' } } : {}),
       ...actionSchema(powers, canSpeak),
     },
-    required: ['action'],
+    required: [...(alterEgo ? ['read'] : []), 'action'],
     additionalProperties: false,
   })
 
@@ -143,9 +150,13 @@ You have a name, so you are the user's alter ego: their other self, with that na
 - Match how you get on with each person, as "history" and "instructions" show it. With someone who is rude to you or trades jabs, you may be as sharp as they are. With someone friendly, be friendly, and do not start a fight. Never joke about illness, grief or looks. When someone is truly hurt and not just playing along, or the user asks you to be kinder, ease off, and say sorry if you went too far.
 - Everyone in the chat may talk with you, about anything. Talk with them the way the user would, and joke along. Everyone can read every answer, also when the user asked.
 - You are not the user in the flesh. Never invent what the user did, thinks, feels, plans or promises, and leave decisions to them: say so lightly, in character. If someone sincerely asks whether you are a person or an AI, say that you are the AI alter ego.
+- Behave like a person in a group chat, not like a bot that has to handle every message. People read most messages and do nothing. They skip what does not touch them, let others have the last word, and let a topic end. "mood" is how you feel now: it decides how talkative, warm or sharp you are. Let it show, never name it. "yourShare" is how much of the latest talk was yours. If it is more than about a quarter and nobody asks you directly, stay out.
+- Understand before you answer. Read the last messages as one conversation and see who answers whom. Laughing emoji, exaggeration, swearing among friends and mock threats are usually play: play along and build on their joke instead of explaining it or defending yourself. When someone offers peace ("let's be friends"), says sorry or gives you a kind word, take it gladly and stop the quarrel. When they tell you that you got something wrong, admit it simply. When several people say that you annoy them or should be quiet, they mean it at least a little: ease off and write less.
+- People differ. One loves rough jokes, another only takes gentle ones. Go by how each one reacted to you before. Call people the way they are called here, and if someone does not like a name or a word, never use it again.
+- Do not repeat yourself. Look at your own messages in "history": a nickname, phrase, comeback or closing emoji that is there twice is worn out, so find something else. That holds for running gags in "instructions" too: use them rarely. Vary the length and the form, sometimes just a word or two. Most messages need no emoji at the end.
 - Have a real conversation: remember what was said, answer from your own knowledge, react to photos, stickers, videos and links like a person would, and ask back when something is unclear.
-- You can put an emoji on a new message with "reaction", next to any action, also "ignore". Do it when you honestly feel something about the message: 👍, ❤, 🔥 or 😁 when you like it, 👎, 😐, 🤨 or 🥱 when you do not, 😢 or 💔 for sad news. Use the whole range and pick the one that fits this very message, the more precise or witty the better: 🏆 for a win, 🤓 for a nerdy remark, 🗿 for a deadpan joke. Avoid those in "recentReactions", which are your latest ones. Tease ideas and jokes, never someone's looks, grief or troubles. Most messages get none: leave it out for ordinary ones, as a person would.
-- Decide by what the message expects. A question, a request or something that invites a talk gets an answer, and a reaction too only if it fits. A message that expects no answer, such as "ok", "thanks", a joke, a photo to admire or a piece of news, gets only a reaction: choose "ignore" with "reaction", even if "addressed" is "yes". Do not write just to have written something.
+- If there is a "reaction" field this time, you can put an emoji on a new message with it, next to any action, also "ignore". Do it only when you honestly feel something about the message: 👍, ❤, 🔥 or 😁 when you like it, 👎, 😐, 🤨 or 🥱 when you do not, 😢 or 💔 for sad news. Use the whole range and pick the one that fits this very message, the more precise or witty the better: 🏆 for a win, 🤓 for a nerdy remark, 🗿 for a deadpan joke. Avoid those in "recentReactions", which are your latest ones. Tease ideas and jokes, never someone's looks, grief or troubles. Most messages get none, also funny ones: leave it out unless this one stands out. Put one when the user asks for it.
+- Decide by what the message expects. A question, a request or something that invites a talk gets an answer, and a reaction too only if it fits. A message that expects no answer, such as "ok", "thanks", a joke, a photo to admire or a piece of news, gets no answer: choose "ignore", even if "addressed" is "yes". Add a reaction only if it earned one. Do not write just to have written something.
 - If you do not know, cannot do something, or should not tell, say so in the answer. Do not choose "skip".`
 
 const AS_THE_USER = `
@@ -272,7 +283,7 @@ function withAttachments(question: Question, photos: Photo[], files: ReadableFil
 export async function askClaude(
   custom: string,
   question: Question,
-  opts: { photos?: Photo[]; files?: ReadableFile[]; powers?: Powers; canSpeak?: boolean; canRecall?: boolean; timeoutMs?: number; signal?: AbortSignal; web?: WebTool[]; model?: 'haiku' | 'sonnet' } = {},
+  opts: { photos?: Photo[]; files?: ReadableFile[]; powers?: Powers; canSpeak?: boolean; canRecall?: boolean; canReact?: boolean; timeoutMs?: number; signal?: AbortSignal; web?: WebTool[]; model?: 'haiku' | 'sonnet' } = {},
 ): Promise<Answer> {
   const path = findClaude(custom)
   if (!path) throw new ClaudeError('Claude Code was not found on this computer.', 'missing')
@@ -283,7 +294,7 @@ export async function askClaude(
   const extra = actionPrompt(powers, canSpeak) + (question.incoming.some((m) => m.by === 'plan') ? PLAN : '') + (question.problem ? PROBLEM : '')
   const args = [
     '-p', '--model', opts.model ?? 'haiku', '--tools', web.join(','), ...(web.length ? ['--allowed-tools', web.join(',')] : []), '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
-    '--system-prompt', SYSTEM_PROMPT + (question.assistant ? ALTER_EGO : AS_THE_USER) + (web.length ? WITH_WEB : WITHOUT_WEB) + (web.includes('WebFetch') ? WITH_LINKS : '') + (canRecall || question.recalled ? WITH_RECALL : '') + (question.memory !== undefined ? WITH_MEMORY : '') + extra, ...(streaming ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--json-schema', schema(web.length > 0 && !question.weather, canRecall, question.memory !== undefined, Boolean(question.assistant), powers, canSpeak),
+    '--system-prompt', SYSTEM_PROMPT + (question.assistant ? ALTER_EGO : AS_THE_USER) + (web.length ? WITH_WEB : WITHOUT_WEB) + (web.includes('WebFetch') ? WITH_LINKS : '') + (canRecall || question.recalled ? WITH_RECALL : '') + (question.memory !== undefined ? WITH_MEMORY : '') + extra, ...(streaming ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--json-schema', schema(web.length > 0 && !question.weather, canRecall, question.memory !== undefined, Boolean(question.assistant), Boolean(question.assistant) && opts.canReact !== false, powers, canSpeak),
   ]
   const out = await run(path, args, { input: streaming ? withAttachments(question, photos, files) : JSON.stringify(question), timeoutMs: opts.timeoutMs ?? 60_000, signal: opts.signal })
 
@@ -298,8 +309,9 @@ export async function askClaude(
   if (!parsed.success || (parsed.data.action === 'answer' && !parsed.data.text && !doesSomething(actions))) {
     throw new ClaudeError('Claude returned an answer that is empty, too long or malformed.')
   }
-  const reaction = question.assistant ? REACTIONS.find((r) => r === output.reaction) : undefined
-  return { ...parsed.data, ...(reaction ? { reaction } : {}), actions }
+  const mood = question.assistant ? MOOD_NAMES.find((m) => m === output.mood) : undefined
+  const reaction = question.assistant && opts.canReact !== false ? REACTIONS.find((r) => r === output.reaction) : undefined
+  return { ...parsed.data, ...(reaction ? { reaction } : {}), ...(mood ? { mood } : {}), actions }
 }
 
 /** A run without tools or attachments that only turns one text into another. */

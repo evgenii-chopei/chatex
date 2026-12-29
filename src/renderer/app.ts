@@ -491,6 +491,7 @@ function assistantPage(): Child[] {
     rule && settings.approveClaude && h('p', { className: 'note' }, 'Each answer waits for your OK in Activity. ',
       h('button', { className: 'link', onclick: () => call('setApproveClaude', false) }, 'Let Claude send by itself')),
     problem && h('p', { className: 'note' }, problem, ' ', h('button', { className: 'link', onclick: () => { page = 'claude'; draw() } }, 'Open Claude settings')),
+    rule && snap.state.mood && h('p', { className: 'meta' }, `Mood right now: ${snap.state.mood.name}.`),
     quiet && h('p', { className: 'meta' }, `Silent after the last message in ${quiet.chatTitle} (${clock(quiet.at)}), because ${quiet.reason}.`),
     h('form', { className: 'editor-form', 'data-keep': true, oninput: () => (dirty = true), onsubmit: save },
       h('label', {}, 'Name', name, h('small', {}, 'Its messages start with this name, because they come from your account.')),

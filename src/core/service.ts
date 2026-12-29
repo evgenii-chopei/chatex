@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { MAX_NOTES } from './memory'
+import { changedMood, nextMood, type MoodName } from './mood'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { callsName, signed, unsigned } from './name'
@@ -212,6 +213,25 @@ export class ChatService extends EventEmitter {
     })
   }
 
+  /** The assistant's mood right now. */
+  mood(random: () => number = Math.random) {
+    const mood = nextMood(this.state.mood, this.now(), random)
+    if (mood !== this.state.mood) {
+      this.state.mood = mood
+      this.changed()
+    }
+    return mood.name
+  }
+
+  setMood(name: MoodName) {
+    this.state.mood = changedMood(name, this.now())
+    this.changed()
+  }
+
+  lastReaction(chatId: string) {
+    return this.state.activity.findLast((a) => a.chatId === chatId && a.reaction)?.at ?? 0
+  }
+
   /** The assistant's latest reactions in this chat, newest last. */
   recentReactions(chatId: string): string[] {
     return this.state.activity.filter((a) => a.chatId === chatId && a.reaction).slice(-5).map((a) => a.outgoing!)
@@ -298,7 +318,7 @@ export class ChatService extends EventEmitter {
     this.assertAsked(item)
     targets.forEach((t) => this.assertFromHere(t))
     await this.chat.remove(item.chatId, targets.map((t) => t.id))
-    if (targets.some((t) => t.id === replyTo(item))) item.gone = true
+    if (targets.some((t) => t.id === (item.target ?? item.incoming?.id))) item.gone = true
     this.did(item, `deleted ${targets.length === 1 ? 'a message' : `${targets.length} messages`}`, targets.map((t) => t.text).join('\n'))
   }
 
@@ -891,7 +911,7 @@ function together(parts: Part[]): string {
   return parts.map((p) => (several ? `${p.sender}: ${p.text}` : p.text)).join('\n').slice(-4000)
 }
 
-const replyTo = (item: Waiting) => (item.task || item.gone ? undefined : (item.target ?? item.incoming?.id))
+const replyTo = (item: Waiting) => (item.task || item.gone || item.plain ? undefined : (item.target ?? item.incoming?.id))
 
 function assertAllowed(chatId: string) {
   // Plain ids only. Names and phone numbers could be used to reach a protected chat.

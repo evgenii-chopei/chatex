@@ -45,14 +45,14 @@ const DAY = 86_400_000
 /** Puts messages into the past without anyone noticing them. */
 const old = (count: number, over: (i: number) => object = () => ({})) => {
   const last = tg.messages.at(-1)!
-  const made = Array.from({ length: count }, (_, i) => ({ ...last, id: `old${i}`, chatId: '-301', chatTitle: 'Weekend hike', senderId: '201', senderName: 'Olena Kovalenko', outgoing: false, mentioned: false, text: `line ${i}`, at: Date.now() - 300 * DAY + i * 60_000, ...over(i) }))
+  const made = Array.from({ length: count }, (_, i) => ({ ...last, id: `old${i}`, chatId: '-301', chatTitle: 'Weekend hike', senderId: '201', senderName: 'Olena Kovalenko', outgoing: false, mentioned: false, text: `line ${i}`, at: Date.now() - 300 * DAY + i * 600_000, ...over(i) }))
   tg.messages.unshift(...made)
   return made
 }
 const notes = () => service.state.memories['-301']?.notes
 
 it('looks up old messages by word and by day, in this chat only', async () => {
-  old(200, (i) => (i === 50 ? { text: 'The cabin code word is Badger', senderName: 'Sofia Melnyk' } : {}))
+  old(400, (i) => (i === 50 ? { text: 'The cabin code word is Badger', senderName: 'Sofia Melnyk' } : {}))
   tg.messages.unshift({ ...tg.messages[0], id: 'else', chatId: '201', text: 'badger in another chat' })
   reply({ action: 'recall', search: ['badger'] })
   writeFileSync(file('next.json'), JSON.stringify({ type: 'result', is_error: false, structured_output: { action: 'answer', text: 'Sofia said it' } }))

@@ -1,3 +1,4 @@
+import type { Mood } from './mood'
 import type { Repeat } from './schedule'
 
 export type ChatKind = 'person' | 'bot' | 'group' | 'channel'
@@ -156,6 +157,8 @@ export interface Waiting {
   parts?: Part[]
   /** The message to answer, if it is not the newest one. */
   target?: string
+  /** The answer comes right under the message, so it does not have to quote it. */
+  plain?: boolean
   instructions?: string
   draft?: string
   ruleName?: string
@@ -240,6 +243,8 @@ export interface ChatMemory {
 
 export interface State {
   memories: Record<string, ChatMemory>
+  /** The assistant's mood, the same in all chats. */
+  mood?: Mood
   schedules: Schedule[]
   /** What Chatex sent, as "chat:message", so it knows its own messages when they have no name in front. */
   sentIds: string[]

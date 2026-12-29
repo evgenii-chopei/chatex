@@ -42,6 +42,7 @@ beforeEach(() => {
   service.state.settings.claudePath = file('claude')
   service.saveAssistant({ name: 'Bot', chats: [HIKE], character: '', web: true })
   auto = new AutoClaude(service, { changed() {}, problem() {} }, 5000, speech)
+  auto.random = () => 0
 })
 afterEach(() => {
   auto.close()
@@ -51,8 +52,8 @@ afterEach(() => {
 
 it('sends a GIF without a text, and never takes its own GIF for a question', async () => {
   reply({ action: 'answer', send: { type: 'gif', query: 'happy cat' } })
-  const m = ask('send a cat')
-  await until(() => expect(tg.media).toMatchObject([{ type: 'gif', query: 'happy cat', chatId: '-301', replyToId: m.id }]))
+  ask('send a cat')
+  await until(() => expect(tg.media).toMatchObject([{ type: 'gif', query: 'happy cat', chatId: '-301' }]))
   await quiet()
   expect(calls()).toHaveLength(1)
   expect(tg.sent).toEqual([])

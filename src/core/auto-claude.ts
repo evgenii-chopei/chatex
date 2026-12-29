@@ -2,6 +2,7 @@ import type { Actions, Powers } from './actions'
 import { ClaudeError, MAX_RECALLS, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question, type WebTool } from './claude-cli'
 import { MAX_FILE, readDocument, type ReadableFile } from './documents'
 import { Memory, recall } from './memory'
+import { MOODS } from './mood'
 import { unsigned } from './name'
 import { ASSISTANT } from './rules'
 import { localTime } from './schedule'
@@ -16,7 +17,9 @@ export const MAX_CLAUDE_RUNS_PER_HOUR = 120
 const STALE_MS = 5 * 60_000
 const HISTORY = 20
 /** The assistant lives in its chats, so it gets more of the conversation. */
-const ASSISTANT_HISTORY = 60
+const ASSISTANT_HISTORY = 100
+/** At least this long between two emoji on what others write. */
+const REACTION_GAP_MS = 3 * 60_000
 const MAX_PHOTOS = 4
 const PHOTO_TIMEOUT_MS = 15_000
 const MAX_FILES = 2
@@ -46,6 +49,8 @@ export class AutoClaude {
   active: string | null = null
   /** Replaced in tests. */
   weather: (place: string, signal?: AbortSignal) => Promise<unknown> = getWeather
+  /** Replaced in tests. */
+  random = Math.random
   /** Telegram needs a moment to make the preview of a new link. */
   previewWaitMs = 2500
   /** What was said in a message, so nothing is listened to twice. */
@@ -171,6 +176,9 @@ export class AutoClaude {
       const { result } = asked
       const target = asked.messages[(result.actions.replyTo ?? 0) - 1]
       if (target) now.target = target.id
+      // People quote a message only when something else was written after it.
+      now.plain = asked.messages.at(-1)?.id === (now.target ?? messageId)
+      if (result.mood && now.ruleId === ASSISTANT) this.service.setMood(result.mood)
       if (result.action === 'answer') {
         this.answers.push(Date.now())
         const text = await this.act(now, asked)
@@ -365,10 +373,17 @@ export class AutoClaude {
     }
     const { incoming } = item
     const parts = item.parts?.length ? item.parts : [{ id: messageId, sender: incoming!.sender, text: incoming!.text, own: Boolean(incoming!.own) }]
+    const mood = this.service.mood(this.random)
+    const latest = history.slice(-20)
+    // Asked nicely, Claude still puts an emoji on nearly everything. So chance and mood decide when it can.
+    const { own } = item.incoming!
+    const canReact = assistant && !item.task && (own && !item.unclear
+      ? true
+      : (own || Date.now() - this.service.lastReaction(item.chatId) > REACTION_GAP_MS) && this.random() < MOODS[mood].react * (own || !item.unclear ? 2 : 1))
     const question: Question = {
       instructions: item.instructions ?? '',
       ...(name ? { assistant: name } : {}),
-      ...(assistant ? { recentReactions: this.service.recentReactions(item.chatId) } : {}),
+      ...(assistant ? { recentReactions: this.service.recentReactions(item.chatId), mood: MOODS[mood].text, yourShare: `${latest.filter((m) => m.outgoing && this.service.isMine(m)).length} of the last ${latest.length} messages` } : {}),
       ...(assistant && settings.assistantMemory ? { memory: this.service.state.memories[item.chatId]?.notes ?? '' } : {}),
       history: history.map((m, i) => ({
         ...(powers === 'none' ? {} : { n: i + 1 }),
@@ -414,6 +429,7 @@ export class AutoClaude {
       powers,
       canSpeak,
       canRecall: assistant,
+      canReact,
     }
     const path = settings.claudePath
     let result = await askClaude(path, question, options).catch((e: Error) => {
@@ -423,11 +439,11 @@ export class AutoClaude {
       this.runs.push(Date.now())
       return askClaude(path, question, options)
     })
-    if (assistant && options.model === 'haiku' && result.action !== 'ignore') {
-      // Haiku found that someone talks to the assistant. The answer itself is for the better model.
+    if (assistant && options.model === 'haiku' && (result.action !== 'ignore' || result.reaction || result.mood)) {
+      // Haiku found something worth a reply or a feeling. The better model understands people and jokes better.
       if (!this.current(id, messageId)) return null
       options.model = 'sonnet'
-      question.addressed = 'yes'
+      if (result.action !== 'ignore') question.addressed = 'yes'
       this.runs.push(Date.now())
       result = await askClaude(path, question, options)
     }

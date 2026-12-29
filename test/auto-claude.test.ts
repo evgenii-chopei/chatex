@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoClaude, MAX_CLAUDE_ANSWERS_PER_HOUR, MAX_CLAUDE_RUNS_PER_HOUR } from '../src/core/auto-claude'
 import { checkClaude } from '../src/core/claude-cli'
 import { DemoMessenger } from '../src/core/demo'
+import { nextMood } from '../src/core/mood'
 import { ChatService } from '../src/core/service'
 import { emptyState, upgradeState } from '../src/core/store'
 import { FAKE } from './fake-claude'
@@ -32,6 +33,7 @@ const quiet = () => new Promise((r) => setTimeout(r, 250))
 
 function start(timeoutMs = 5000) {
   auto = new AutoClaude(service, { changed() {}, problem: (_, text) => problems.push(text) }, timeoutMs)
+  auto.random = () => 0
 }
 
 beforeEach(() => {
@@ -192,8 +194,40 @@ it('reacts to messages, with or without an answer', async () => {
   reply({ action: 'answer', text: 'Nope', reaction: '👎' })
   tg.receive('-301', 'Pineapple pizza?', { outgoing: true })
   await until(() => expect(tg.reactions).toHaveLength(2))
-  expect(calls().map((c) => c.input.recentReactions)).toEqual([[], ['🔥']])
+  expect(calls().at(-1).input.recentReactions).toEqual(['🔥'])
   expect(tg.sent).toHaveLength(1)
+})
+
+it('reacts only now and then to what others write', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '' })
+  reply({ action: 'ignore', reaction: '🔥' })
+  start()
+  const other = { sender: 'Sofia Melnyk', senderId: '203' }
+  tg.receive('-301', 'one', other)
+  await until(() => expect(tg.reactions).toHaveLength(1))
+  tg.receive('-301', 'two', other) // too soon
+  await until(() => expect(calls()).toHaveLength(3))
+  await until(() => expect(service.state.waiting).toEqual([]))
+  expect(calls()[2].args.at(-1)).not.toContain('"reaction"')
+  service.state.activity = []
+  auto.random = () => 0.9 // not in the mood
+  tg.receive('-301', 'three', other)
+  await until(() => expect(calls()).toHaveLength(4))
+  await until(() => expect(service.state.waiting).toEqual([]))
+  expect(tg.reactions).toHaveLength(1)
+})
+
+it('has a mood that people can change', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '' })
+  reply({ action: 'answer', text: 'Friends!', mood: 'warm' })
+  start()
+  tg.receive('-301', 'Bot, let us be friends', { sender: 'Sofia Melnyk', senderId: '203' })
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls()[0].input).toMatchObject({ mood: expect.stringContaining('Playful'), yourShare: expect.stringMatching(/^0 of the last/) })
+  expect(service.state.mood?.name).toBe('warm')
+  const at = service.state.mood!.until
+  expect(nextMood(service.state.mood, new Date(at - 1), () => 0).name).toBe('warm')
+  expect(nextMood(service.state.mood, new Date(at + 1), () => 0.3).name).not.toBe('warm')
 })
 
 it('does not react with unknown emoji, under approval, or for rules', async () => {
