@@ -165,6 +165,21 @@ it('holds a conversation in the assistant chats, even with auto-replies off', as
   expect(calls()).toHaveLength(3)
 }, 10_000)
 
+it('lets only the assistant search the web, and only when allowed', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  start()
+  tg.receive('-301', 'weather?', { outgoing: true })
+  await until(() => expect(tg.sent).toHaveLength(1))
+  tg.receive('201', 'weather?')
+  await until(() => expect(tg.sent).toHaveLength(2))
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: false })
+  tg.receive('-301', 'and now?', { outgoing: true })
+  await until(() => expect(tg.sent).toHaveLength(3))
+  const tools = calls().map((c) => c.args[c.args.indexOf('--tools') + 1])
+  expect(tools).toEqual(['WebSearch', '', ''])
+  expect(calls().map((c) => c.args.includes('--allowed-tools'))).toEqual([true, false, false])
+}, 10_000)
+
 it('skips with a reason', async () => {
   reply({ action: 'skip', reason: 'Needs your decision' })
   start()

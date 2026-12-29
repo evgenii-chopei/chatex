@@ -178,10 +178,16 @@ export class AutoClaude {
         return mine === null ? { by: 'user', text: m.text, at } : { by: 'assistant', text: mine, at }
       }),
       incoming: { ...(item.incoming!.own ? { by: 'user' } : { by: 'other', name: item.incoming!.sender }), text: item.incoming!.text },
+      now: new Date().toString(),
       addressed: item.unclear ? 'unclear' : 'yes',
     }
     this.runs.push(Date.now())
-    const result = await askClaude(this.service.state.settings.claudePath, question, { timeoutMs: this.timeoutMs, signal })
+    const web = item.ruleId === ASSISTANT && this.service.state.settings.assistantWeb
+    const result = await askClaude(this.service.state.settings.claudePath, question, {
+      timeoutMs: web ? this.timeoutMs * 2 : this.timeoutMs, // a search takes longer
+      signal,
+      web,
+    })
     if (this.status?.state !== 'ready') void this.check()
     return result
   }

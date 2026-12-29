@@ -437,7 +437,7 @@ function autoCard(): HTMLElement {
   return h('article', { className: 'card' },
     h('label', { className: 'setting' },
       h('span', {}, h('strong', {}, 'Answer in the background'),
-        h('small', {}, 'Chatex runs Claude Code for each message a rule hands to Claude. Claude sees only that chat and has no tools. This uses your Claude plan. At most 30 answers an hour.')),
+        h('small', {}, 'Chatex runs Claude Code for each message a rule hands to Claude. Claude sees only that chat and has no tools, except web search for the assistant if you allow it. This uses your Claude plan. At most 30 answers an hour.')),
       toggle('Answer in the background', settings.autoClaude, (on) => call('setAutoClaude', on))),
     settings.autoClaude && !settings.autoReply && h('p', { className: 'error' }, 'Auto-replies are off, so only the assistant answers.'),
     h('p', { className: `seen${status?.state === 'ready' ? ' yes' : ''}` }, text),
@@ -464,11 +464,12 @@ function assistantPage(): Child[] {
   const name = h('input', { value: settings.assistantName, maxLength: 40, placeholder: 'АІ Жендос' }) as HTMLInputElement
   const picker = chatPicker(rule?.people ?? [], { empty: 'No chats yet. Pick a group, or Saved Messages to talk in private.', onChange: () => (dirty = true) })
   const character = h('textarea', { rows: 4, value: rule?.action.type === 'claude' ? rule.action.instructions : '', placeholder: 'Friendly, short, a bit ironic. Knows a lot about programming.' }) as HTMLTextAreaElement
+  const web = h('input', { type: 'checkbox', checked: settings.assistantWeb }) as HTMLInputElement
   const save = async (e: Event) => {
     e.preventDefault()
     ;(document.activeElement as HTMLElement | null)?.blur()
     const chats = picker.chosen()
-    if (await call('saveAssistant', { name: name.value, chats, character: character.value })) {
+    if (await call('saveAssistant', { name: name.value, chats, character: character.value, web: web.checked })) {
       dirty = false
       void refresh()
       toast(chats.length ? 'Saved. Write something in the chat.' : 'Saved. The assistant is off until you choose a chat.')
@@ -488,6 +489,9 @@ function assistantPage(): Child[] {
       h('label', {}, 'Name', name, h('small', {}, 'Its messages start with this name, because they come from your account.')),
       h('div', { className: 'field' }, h('strong', {}, 'Chats'), picker.el),
       h('label', {}, 'Character', character, h('small', {}, 'Who it is and how it talks.')),
+      h('div', {},
+        h('label', { className: 'inline' }, web, 'Can search the web'),
+        h('small', {}, 'For weather, news and other current facts. It still has no access to your files or other chats.')),
       h('div', { className: 'row' }, h('button', { className: 'primary' }, 'Save'))),
     h('small', {}, 'Claude reads every new message in these chats, which uses your Claude plan. At most 30 answers an hour.'),
   ]

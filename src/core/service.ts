@@ -278,12 +278,13 @@ export class ChatService extends EventEmitter {
   }
 
   /** User only. One place for everything about talking with Claude: its name, its chats, its character. */
-  saveAssistant(input: { name: string; chats: Rule['people']; character: string }) {
+  saveAssistant(input: { name: string; chats: Rule['people']; character: string; web?: boolean }) {
     for (const c of input.chats) {
       assertAllowed(c.id)
       if (!this.claudeMay(c.id)) throw new Error(`Claude has no access to ${c.name}. Allow it in the Claude tab first.`)
     }
     this.setAssistantName(input.name)
+    this.state.settings.assistantWeb = Boolean(input.web)
     const others = this.state.rules.filter((r) => r.id !== ASSISTANT)
     this.cancelPending((ruleId) => ruleId === ASSISTANT)
     this.quiet.delete(ASSISTANT)

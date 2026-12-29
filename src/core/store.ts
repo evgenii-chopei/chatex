@@ -41,7 +41,7 @@ export class SecretFile<T> {
 }
 
 export const emptyState = (): State => ({
-  settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', autoClaude: false, claudePath: '' },
+  settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: false, autoClaude: false, claudePath: '' },
   rules: [],
   waiting: [],
   activity: [],
