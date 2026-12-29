@@ -41,11 +41,12 @@ export class SecretFile<T> {
 }
 
 export const emptyState = (): State => ({
-  settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, assistantFirst: false, assistantVoice: 6, autoClaude: false, claudePath: '' },
+  settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, assistantMemory: true, assistantFirst: false, assistantVoice: 6, autoClaude: false, claudePath: '' },
   rules: [],
   waiting: [],
   activity: [],
   schedules: [],
+  memories: {},
   sentIds: [],
   wroteFirst: {},
 })

@@ -2,7 +2,7 @@ import { MemoryStorage, TelegramClient, Thumbnail, tl, type Dialog, type FileLoc
 import { Long } from '@mtcute/core'
 import { randomBytes } from 'node:crypto'
 import { canRead } from './documents'
-import type { Account, Chat, ChatKind, ListOptions, LinkPreview, Message, Messenger, Outgoing, Photo } from './types'
+import type { Account, Chat, ChatKind, ListOptions, LinkPreview, Message, Messenger, Outgoing, Photo, ReadOptions } from './types'
 
 export interface Credentials {
   apiId: number
@@ -179,10 +179,12 @@ class TelegramMessenger implements Messenger {
     return found
   }
 
-  async readChat(chatId: string, opts: { limit: number; beforeId?: string }) {
+  async readChat(chatId: string, opts: ReadOptions) {
     const page = await this.tg.getHistory(Number(chatId), {
       limit: opts.limit,
       ...(opts.beforeId ? { maxId: Number(opts.beforeId) } : {}),
+      ...(opts.beforeAt ? { offset: { id: 0, date: Math.floor(opts.beforeAt / 1000) } } : {}),
+      ...(opts.aroundId ? { offset: { id: Number(opts.aroundId), date: 0 }, addOffset: -Math.floor(opts.limit / 2) } : {}),
     })
     return page.map(toMessage).reverse()
   }

@@ -1,6 +1,7 @@
 import type { Actions, Powers } from './actions'
-import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question, type WebTool } from './claude-cli'
+import { ClaudeError, MAX_RECALLS, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question, type WebTool } from './claude-cli'
 import { MAX_FILE, readDocument, type ReadableFile } from './documents'
+import { Memory, recall } from './memory'
 import { unsigned } from './name'
 import { ASSISTANT } from './rules'
 import { localTime } from './schedule'
@@ -14,6 +15,8 @@ export const MAX_CLAUDE_ANSWERS_PER_HOUR = 30
 export const MAX_CLAUDE_RUNS_PER_HOUR = 120
 const STALE_MS = 5 * 60_000
 const HISTORY = 20
+/** The assistant lives in its chats, so it gets more of the conversation. */
+const ASSISTANT_HISTORY = 60
 const MAX_PHOTOS = 4
 const PHOTO_TIMEOUT_MS = 15_000
 const MAX_FILES = 2
@@ -47,7 +50,11 @@ export class AutoClaude {
   previewWaitMs = 2500
   /** What was said in a message, so nothing is listened to twice. */
   private heard = new Map<string, string>()
-  private readonly clock = setInterval(() => void this.service.tick().catch((e) => console.error('[plans]', e.message)), TICK_MS)
+  readonly memory: Memory
+  private readonly clock = setInterval(() => {
+    void this.service.tick().catch((e) => console.error('[plans]', e.message))
+    void this.memory.tick()
+  }, TICK_MS)
   /** Waiting item to the message it failed on. A new message in the chat gets a new try. */
   private failed = new Map<string, string>()
   private forced = new Set<string>()
@@ -64,6 +71,7 @@ export class AutoClaude {
     private timeoutMs = 60_000,
     private speech: Speech | null = null,
   ) {
+    this.memory = new Memory(service, (m) => this.heard.get(`${m.chatId}:${m.id}`), hooks.changed)
     service.on('change', this.pump)
     if (this.on) void this.check()
     this.pump()
@@ -109,6 +117,7 @@ export class AutoClaude {
   close() {
     clearInterval(this.clock)
     this.service.off('change', this.pump)
+    this.memory.stop()
     this.abort?.abort()
   }
 
@@ -168,13 +177,14 @@ export class AutoClaude {
         const left = this.current(id, messageId)
         if (left && text) await this.service.answer(id, text, 'claude')
         else if (left) this.service.finish(id)
-      } else if (result.action === 'weather') {
-        throw new ClaudeError('Claude asked for the weather again instead of answering.')
+      } else if (result.action === 'weather' || result.action === 'recall') {
+        throw new ClaudeError('Claude kept looking things up instead of answering.')
       } else if (result.action === 'ignore' && this.current(id, messageId)?.unclear) {
         this.service.notForClaude(id, 'Claude saw that it was not meant for it')
       } else if (result.action === 'ignore') this.service.dismiss(id, 'claude', 'No answer needed')
       else this.service.dismiss(id, 'claude', result.reason)
       this.lastProblem = ''
+      if (result.actions.remember) this.memory.soon(now.chatId)
       // Some chats allow no reactions or only certain ones. That is not worth an error.
       if (result.reaction && now.ruleId === ASSISTANT && !now.task) await this.service.claudeReact(now, result.reaction).catch(() => {})
     } catch (e) {
@@ -323,11 +333,12 @@ export class AutoClaude {
     const { signal } = this.abort
     const start = this.current(id, messageId)
     if (!start) return null
-    let history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
+    const limit = start.ruleId === ASSISTANT ? ASSISTANT_HISTORY : HISTORY
+    let history = await this.service.claudeReadChat(start.chatId, { limit })
     if (start.ruleId === ASSISTANT && history.some((m) => m.id === messageId && LINK.test(m.text) && !m.link)) {
       await new Promise((r) => setTimeout(r, this.previewWaitMs))
       if (signal.aborted || !this.current(id, messageId)) return null
-      history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
+      history = await this.service.claudeReadChat(start.chatId, { limit })
     }
     const { settings } = this.service.state
     const name = settings.assistantName
@@ -358,6 +369,7 @@ export class AutoClaude {
       instructions: item.instructions ?? '',
       ...(name ? { assistant: name } : {}),
       ...(assistant ? { recentReactions: this.service.recentReactions(item.chatId) } : {}),
+      ...(assistant && settings.assistantMemory ? { memory: this.service.state.memories[item.chatId]?.notes ?? '' } : {}),
       history: history.map((m, i) => ({
         ...(powers === 'none' ? {} : { n: i + 1 }),
         ...from(m),
@@ -401,6 +413,7 @@ export class AutoClaude {
       files: [...files.values()],
       powers,
       canSpeak,
+      canRecall: assistant,
     }
     const path = settings.claudePath
     let result = await askClaude(path, question, options).catch((e: Error) => {
@@ -418,8 +431,16 @@ export class AutoClaude {
       this.runs.push(Date.now())
       result = await askClaude(path, question, options)
     }
-    if (result.action === 'weather' && allowed) {
-      question.weather = await this.weather(result.place, signal).catch((e: Error) => ({ error: e.message }))
+    while ((result.action === 'weather' && allowed && !question.weather) || (result.action === 'recall' && assistant && (question.recalled?.length ?? 0) < MAX_RECALLS)) {
+      if (result.action === 'weather') question.weather = await this.weather(result.place, signal).catch((e: Error) => ({ error: e.message }))
+      else {
+        const { search, date } = result
+        const messages = await recall(this.service, item.chatId, { search, date }, new Set(history.map((m) => m.id))).then(
+          (found) => found.map((r) => ({ ...from(r.m), at: new Date(r.m.at).toISOString(), ...(r.found ? { found: true } : {}) })),
+          (e: Error) => ({ error: e.message }),
+        )
+        question.recalled = [...(question.recalled ?? []), { search, date, messages }]
+      }
       if (signal.aborted || !this.current(id, messageId)) return null
       this.runs.push(Date.now())
       result = await askClaude(path, question, options)
@@ -427,7 +448,7 @@ export class AutoClaude {
     if (this.status?.state !== 'ready') void this.check()
     const again = (problem: string) => {
       this.runs.push(Date.now())
-      return askClaude(path, { ...question, addressed: 'yes', problem }, { ...options, powers: 'none', canSpeak: false })
+      return askClaude(path, { ...question, addressed: 'yes', problem }, { ...options, powers: 'none', canSpeak: false, canRecall: false })
     }
     return { result, messages: history, again }
   }

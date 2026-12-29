@@ -1,4 +1,5 @@
 import QRCode from 'qrcode'
+import type { MemoryStatus } from '../core/memory'
 import { ASSISTANT } from '../core/rules'
 import type { ClaudeStatus } from '../core/claude-cli'
 import type { RuleInput } from '../core/service'
@@ -13,6 +14,7 @@ interface Snapshot {
   quiet: Record<string, { at: number; chatTitle: string; reason: string }>
   auto: { status: ClaudeStatus | null; active: string | null; stuck: string[] }
   speech: SpeechStatus
+  memory: MemoryStatus
   encrypted: boolean
   builtInKeys: boolean
   openAtLogin: boolean
@@ -468,12 +470,13 @@ function assistantPage(): Child[] {
   const character = h('textarea', { rows: 4, value: rule?.action.type === 'claude' ? rule.action.instructions : '', placeholder: 'Friendly, short, a bit ironic. Knows a lot about programming.' }) as HTMLTextAreaElement
   const web = h('input', { type: 'checkbox', checked: settings.assistantWeb }) as HTMLInputElement
   const first = h('input', { type: 'checkbox', checked: settings.assistantFirst }) as HTMLInputElement
+  const memory = h('input', { type: 'checkbox', checked: settings.assistantMemory }) as HTMLInputElement
   const voice = h('select', {}, VOICES.map((label, i) => h('option', { value: String(i), selected: i === settings.assistantVoice }, label))) as HTMLSelectElement
   const save = async (e: Event) => {
     e.preventDefault()
     ;(document.activeElement as HTMLElement | null)?.blur()
     const chats = picker.chosen()
-    if (await call('saveAssistant', { name: name.value, chats, character: character.value, web: web.checked, first: first.checked, voice: Number(voice.value) })) {
+    if (await call('saveAssistant', { name: name.value, chats, character: character.value, web: web.checked, memory: memory.checked, first: first.checked, voice: Number(voice.value) })) {
       dirty = false
       void refresh()
       toast(chats.length ? 'Saved. Write something in the chat.' : 'Saved. The assistant is off until you choose a chat.')
@@ -497,6 +500,9 @@ function assistantPage(): Child[] {
         h('label', { className: 'inline' }, web, 'Can use the web'),
         h('small', {}, 'It searches for current facts, checks the weather and opens web pages you ask about. It has no access to your other chats, MCP servers or your files.')),
       h('div', {},
+        h('label', { className: 'inline' }, memory, 'Remembers the chats'),
+        h('small', {}, 'It keeps notes about the people, plans and jokes in each chat. The first time it reads up to 3000 past messages. It can look up older ones when someone asks.')),
+      h('div', {},
         h('label', { className: 'inline' }, first, 'Can start a conversation'),
         h('small', {}, 'At most once a day in each chat, between 10:00 and 21:00, when the chat has been quiet for a few hours.')),
       snap.speech.step === 'ready' && h('div', { className: 'row path' },
@@ -509,6 +515,7 @@ function assistantPage(): Child[] {
           if (sound) void new Audio(sound).play()
         } }, 'Listen')),
       h('div', { className: 'row' }, h('button', { className: 'primary' }, 'Save'))),
+    ...(settings.assistantMemory ? memories(rule?.people ?? []) : []),
     voiceCard(),
     ...plans(),
     h('small', {}, 'Claude reads every new message in these chats, which uses your Claude plan. At most 30 answers an hour.'),
@@ -536,6 +543,30 @@ function voiceCard(): HTMLElement {
     default:
       return card('Lets it listen to voice messages and videos, and answer by voice. This works on your computer, for free. It needs one download of about 620 MB.', start('Turn on'))
   }
+}
+
+/** Changes to the notes that are not saved yet, and which notes are open. They survive a redraw. */
+const drafts = new Map<string, string>()
+const opened = new Set<string>()
+
+function memories(chats: { id: string; name: string }[]): Child[] {
+  if (!chats.length) return []
+  const { chatId, done, total, error } = snap.memory
+  return [
+    h('h2', {}, 'What it remembers'),
+    error && h('p', { className: 'note' }, `Reading stopped: ${error}`),
+    ...chats.map(({ id, name }) => {
+      const notes = snap.state.memories[id]?.notes ?? ''
+      const text = h('textarea', { rows: 14, value: drafts.get(id) ?? notes, 'aria-label': `Notes about ${name}`, oninput: () => drafts.set(id, text.value) }) as HTMLTextAreaElement
+      const state = chatId === id ? `Reading, ${done} of ${total} messages…` : notes ? `${notes.length} characters` : 'Nothing yet'
+      return h('details', { className: 'card', open: opened.has(id), 'data-keep': true, ontoggle: (e: Event) => ((e.target as HTMLDetailsElement).open ? opened.add(id) : opened.delete(id)) },
+        h('summary', {}, h('strong', {}, name), ' ', h('small', {}, state)),
+        text,
+        h('div', { className: 'row' },
+          h('button', { onclick: async () => { if (await call('editMemory', id, text.value)) { drafts.delete(id); toast('Saved'); void refresh() } } }, 'Save'),
+          h('button', { onclick: () => confirmButton(`Delete everything it noted about ${name}? Messages stay in Telegram.`, 'Delete', () => { drafts.delete(id); return call('forgetMemory', id) }) }, 'Forget')))
+    }),
+  ]
 }
 
 const REPEAT: Record<Schedule['repeat'], string> = { once: '', daily: 'every day', weekdays: 'every weekday', weekly: 'every week', monthly: 'every month' }

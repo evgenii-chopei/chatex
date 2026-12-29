@@ -20,6 +20,7 @@ const send = z.discriminatedUnion('type', [
 
 const chat = z.object({
   replyTo: n.optional(),
+  remember: z.boolean().optional(),
   voice: z.enum(LANGUAGES).optional(),
   send: send.optional(),
 })
@@ -40,7 +41,7 @@ export function parseActions(output: Record<string, unknown>, powers: Powers): A
 }
 
 /** Whether there is anything to do besides writing text. */
-export const doesSomething = (a: Actions) => Object.entries(a).some(([k, v]) => k !== 'voice' && k !== 'replyTo' && v !== undefined)
+export const doesSomething = (a: Actions) => Object.entries(a).some(([k, v]) => k !== 'voice' && k !== 'replyTo' && k !== 'remember' && v !== undefined)
 
 const number = { type: 'integer', description: 'The "n" of a message in "history".' }
 const numbers = { type: 'array', items: number }

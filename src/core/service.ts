@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { MAX_NOTES } from './memory'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { callsName, signed, unsigned } from './name'
 import { ASSISTANT, PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
 import { nextTime, stillWorthIt, type Repeat } from './schedule'
-import type { Access, Activity, Message, Messenger, Outgoing, Part, Rule, Schedule, State, Waiting } from './types'
+import type { Access, Activity, Message, Messenger, Outgoing, Part, Rule, Schedule, State, Waiting, ChatMemory, ReadOptions } from './types'
 
 const MAX_ACTIVITY = 2000
 const MAX_WAITING = 200
@@ -58,6 +59,8 @@ type Actor = 'claude' | 'you'
  */
 export class ChatService extends EventEmitter {
   private messenger: Messenger | null = null
+  /** Messages in the assistant's chats since its memory was last brought up to date. */
+  readonly fresh = new Map<string, { count: number; at: number }>()
   private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean; unclear: boolean; parts: Part[]; since: number }>()
   private sent: { chatId: string; text: string; id?: string; at: number }[] = []
   /** Messages with no text to recognise them by are being sent, so what Telegram reports has to wait. */
@@ -93,6 +96,10 @@ export class ChatService extends EventEmitter {
     this.messenger = null
     for (const p of this.pending.values()) clearTimeout(p.timer)
     this.pending.clear()
+  }
+
+  get connected() {
+    return this.messenger !== null
   }
 
   // ---- chats ----
@@ -178,7 +185,7 @@ export class ChatService extends EventEmitter {
     return this.chat.listChats({ query, unreadOnly, limit, allow: (id) => this.claudeMay(id) })
   }
 
-  async claudeReadChat(chatId: string, opts: { limit?: number; beforeId?: string } = {}) {
+  async claudeReadChat(chatId: string, opts: Partial<ReadOptions> = {}) {
     this.assertClaudeMay(chatId)
     return this.chat.readChat(chatId, { ...opts, limit: opts.limit ?? 30 })
   }
@@ -208,6 +215,22 @@ export class ChatService extends EventEmitter {
   /** The assistant's latest reactions in this chat, newest last. */
   recentReactions(chatId: string): string[] {
     return this.state.activity.filter((a) => a.chatId === chatId && a.reaction).slice(-5).map((a) => a.outgoing!)
+  }
+
+  remembered(chatId: string, memory: ChatMemory) {
+    this.state.memories[chatId] = memory
+    this.changed()
+  }
+
+  /** User only. Reading goes on from where it was. */
+  editMemory(chatId: string, notes: string) {
+    const { id = '', at = 0 } = this.state.memories[chatId] ?? {}
+    this.remembered(chatId, { notes: notes.trim().slice(0, MAX_NOTES), id, at })
+  }
+
+  /** User only. Old messages are not read again, or everything would come back. */
+  forget(chatId: string) {
+    this.remembered(chatId, { notes: '', id: '', at: Date.now() })
   }
 
   async claudeFile(chatId: string, messageId: string) {
@@ -245,7 +268,7 @@ export class ChatService extends EventEmitter {
     })
   }
 
-  private assistantChats() {
+  assistantChats() {
     return this.state.rules.find((r) => r.id === ASSISTANT)?.people ?? []
   }
 
@@ -535,7 +558,7 @@ export class ChatService extends EventEmitter {
   }
 
   /** User only. One place for everything about talking with Claude: its name, its chats, its character. */
-  saveAssistant(input: { name: string; chats: Rule['people']; character: string; web?: boolean; first?: boolean; voice?: number }) {
+  saveAssistant(input: { name: string; chats: Rule['people']; character: string; web?: boolean; memory?: boolean; first?: boolean; voice?: number }) {
     for (const c of input.chats) {
       assertAllowed(c.id)
       if (!this.claudeMay(c.id)) throw new Error(`Claude has no access to ${c.name}. Allow it in the Claude tab first.`)
@@ -543,6 +566,7 @@ export class ChatService extends EventEmitter {
     this.setAssistantName(input.name)
     this.state.settings.assistantWeb = Boolean(input.web)
     this.state.settings.assistantFirst = Boolean(input.first)
+    this.state.settings.assistantMemory = input.memory ?? this.state.settings.assistantMemory
     if (Number.isInteger(input.voice) && input.voice! >= 0 && input.voice! < 10) this.state.settings.assistantVoice = input.voice!
     const others = this.state.rules.filter((r) => r.id !== ASSISTANT)
     this.cancelPending((ruleId) => ruleId === ASSISTANT)
@@ -714,6 +738,7 @@ export class ChatService extends EventEmitter {
 
   private handle(m: Message) {
     if (m.outgoing && this.flying) return void this.held.push(m)
+    this.fresh.set(m.chatId, { count: (this.fresh.get(m.chatId)?.count ?? 0) + 1, at: m.at })
     if (m.outgoing && this.isEcho(m)) return
     const name = this.state.settings.assistantName
     // Talking with the assistant is not an auto-reply, so that switch does not touch it.

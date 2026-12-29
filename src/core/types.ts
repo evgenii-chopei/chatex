@@ -72,11 +72,19 @@ export interface ListOptions {
   allow?: (chatId: string) => boolean
 }
 
+export interface ReadOptions {
+  limit: number
+  beforeId?: string
+  beforeAt?: number
+  aroundId?: string
+}
+
 /** Everything the app needs from a messenger. WhatsApp will be a second implementation. */
 export interface Messenger {
   readonly name: string
   listChats(opts: ListOptions): Promise<Chat[]>
-  readChat(chatId: string, opts: { limit: number; beforeId?: string }): Promise<Message[]>
+  /** The newest messages, or the ones before a message or a time, or around a message. Oldest first. */
+  readChat(chatId: string, opts: ReadOptions): Promise<Message[]>
   search(query: string, opts: { chatId?: string; limit: number }): Promise<Message[]>
   /** The picture of a message, or null if there is none any more. */
   photo(chatId: string, messageId: string): Promise<Photo | null>
@@ -200,6 +208,8 @@ export interface Settings {
   assistantName: string
   /** Let the assistant search the web and open links. Rules never get this. */
   assistantWeb: boolean
+  /** Let the assistant keep notes about its chats. */
+  assistantMemory: boolean
   /** Let the assistant start a conversation itself, at most once a day in a chat. */
   assistantFirst: boolean
   /** Which of the voices it speaks with. */
@@ -221,7 +231,15 @@ export interface Schedule {
   task: string
 }
 
+/** What the assistant remembers about a chat, and the last message it has read for that. */
+export interface ChatMemory {
+  notes: string
+  id: string
+  at: number
+}
+
 export interface State {
+  memories: Record<string, ChatMemory>
   schedules: Schedule[]
   /** What Chatex sent, as "chat:message", so it knows its own messages when they have no name in front. */
   sentIds: string[]

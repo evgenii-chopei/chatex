@@ -1,4 +1,4 @@
-import type { Chat, ChatKind, ListOptions, Message, Messenger, Outgoing, Photo, State } from './types'
+import type { Chat, ChatKind, ListOptions, Message, Messenger, Outgoing, Photo, State, ReadOptions } from './types'
 
 const ME = '100'
 const minute = 60_000
@@ -10,7 +10,7 @@ export class DemoMessenger implements Messenger {
   readonly sent: { chatId: string; text: string; replyToId?: string }[] = []
   readonly reactions: { chatId: string; messageId: string; emoji: string }[] = []
   private handlers: ((m: Message) => void)[] = []
-  private messages: Message[] = []
+  readonly messages: Message[] = []
   private nextId = 1
   private chats: { id: string; title: string; kind: ChatKind; username?: string }[] = [
     { id: '201', title: 'Olena Kovalenko', kind: 'person', username: 'olena_k' },
@@ -65,8 +65,11 @@ export class DemoMessenger implements Messenger {
       .slice(0, opts.limit)
   }
 
-  async readChat(chatId: string, opts: { limit: number }) {
-    return this.messages.filter((m) => m.chatId === chatId).slice(-opts.limit)
+  async readChat(chatId: string, opts: ReadOptions) {
+    const all = this.messages.filter((m) => m.chatId === chatId && (!opts.beforeAt || m.at < opts.beforeAt))
+    const at = all.findIndex((m) => m.id === (opts.beforeId ?? opts.aroundId))
+    if (opts.aroundId) return at < 0 ? [] : all.slice(Math.max(0, at - Math.ceil(opts.limit / 2) + 1), at + Math.floor(opts.limit / 2) + 1)
+    return (opts.beforeId ? all.slice(0, Math.max(0, at)) : all).slice(-opts.limit)
   }
 
   async search(query: string, opts: { chatId?: string; limit: number }) {
@@ -161,7 +164,8 @@ export class DemoMessenger implements Messenger {
 export function demoState(): State {
   const now = Date.now()
   return {
-    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, assistantFirst: false, assistantVoice: 6, autoClaude: false, claudePath: '' },
+    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, assistantMemory: true, assistantFirst: false, assistantVoice: 6, autoClaude: false, claudePath: '' },
+    memories: {},
     schedules: [],
     sentIds: [],
     wroteFirst: {},

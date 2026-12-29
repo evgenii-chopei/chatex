@@ -79,6 +79,9 @@ main > button { width: auto; }
 .head { margin-bottom: 4px; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: grid; gap: 10px; }
+details.card { display: block; }
+details.card > summary { cursor: pointer; }
+details.card > :not(summary) { margin-top: 10px; }
 .card.needs { border-color: var(--needs); }
 .card header, .entry header { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 .rule header { align-items: center; }

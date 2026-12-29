@@ -108,6 +108,7 @@ async function main() {
       quiet: Object.fromEntries(service.quiet),
       auto: { status: auto.status, active: auto.active, stuck: auto.stuck() },
       speech: speech.status,
+      memory: auto.memory.status,
       encrypted,
       builtInKeys: Boolean(builtInKeys),
       openAtLogin: app.getLoginItemSettings().openAtLogin,
@@ -142,6 +143,8 @@ async function main() {
       return `data:audio/ogg;base64,${Buffer.from(data).toString('base64')}`
     },
     deleteSchedule: (id: string) => service.deleteSchedule(id),
+    editMemory: (chatId: string, notes: string) => service.editMemory(chatId, notes),
+    forgetMemory: (chatId: string) => service.forget(chatId),
     setClaudePath: (path: string) => auto.setPath(path),
     checkClaude: () => auto.check(),
     retryClaude: (id: string) => auto.retry(id),
