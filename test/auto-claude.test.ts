@@ -146,6 +146,25 @@ describe('deciding from context', () => {
   })
 })
 
+it('holds a conversation in the assistant chats, even with auto-replies off', async () => {
+  service.setAutoReply(false, 'you')
+  service.saveAssistant({ name: 'АІ Жендос', chats: [{ id: '-301', name: 'Weekend hike' }], character: 'ironic' })
+  start()
+  const texts = ['Ку', 'що робиш?', 'ясно']
+  for (const [i, t] of texts.entries()) {
+    reply({ action: 'answer', text: `відповідь ${i}` })
+    tg.receive('-301', t, { outgoing: true })
+    await until(() => expect(tg.sent).toHaveLength(i + 1))
+  }
+  await quiet()
+  expect(calls()).toHaveLength(3)
+  expect(calls()[2].input).toMatchObject({ instructions: 'ironic', assistant: 'АІ Жендос', incoming: { by: 'user', text: 'ясно' } })
+  expect(calls()[2].input.history.slice(1).map((m: any) => m.by)).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
+  tg.receive('201', 'hi')
+  await quiet()
+  expect(calls()).toHaveLength(3)
+}, 10_000)
+
 it('skips with a reason', async () => {
   reply({ action: 'skip', reason: 'Needs your decision' })
   start()

@@ -21,15 +21,13 @@ npm run demo     # invented chats, no Telegram account needed
 2. **Sign in.** On your phone, open Telegram, Settings, Devices, Link Desktop Device, and scan the code.
 3. **Connect Claude.** In the Claude tab, press Connect to Claude and then Install. For Claude Code, press Copy command and paste it in a terminal.
 
-### A name for Claude
+### Talking with an assistant
 
-Set a name in the Claude tab, for example "АІ Жендос". Answers that Claude gives through rules then start with it, and calling the name in a group counts as a mention. "Жендос" alone works too, with Ukrainian endings and with Cyrillic or Latin "АІ".
+In the Assistant tab you give Claude a name, a character and the chats where you want to talk with it. Then write in Telegram from your own account, and it writes back in the same chat. Saved Messages works for a private talk.
 
-### Talking with Claude in a chat
-
-A rule that lets Claude answer has the option "Answer my own messages too". With it, Claude answers everything you write in the chats that rule names, with no need to call it. Both of you write from the same account, so Chatex remembers what it sent and never answers that. A message that starts with the name and a colon also counts as Claude's.
-
-With "Understand from context when it's being asked", Claude reads every message in the chats the rule names and decides whether anyone is asking or calling it. If not, it stays silent. This works only with background answers. Messages that arrive close together are read in one go.
+- It reads every new message in those chats and works out from the conversation when someone is asking or calling it. Otherwise it stays silent.
+- Both of you write from one account, so its messages start with its name. Chatex remembers what it sent and never answers that. A message that starts with the name and a colon also counts as the assistant's.
+- It runs through background answers and does not depend on the auto-replies switch.
 
 ### Background answers
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { signed, unsigned } from './name'
-import { PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
+import { ASSISTANT, PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
 import type { Access, Activity, Message, Messenger, Rule, State, Waiting } from './types'
 
 const MAX_ACTIVITY = 2000
@@ -274,7 +274,35 @@ export class ChatService extends EventEmitter {
 
   /** Claude does not learn about rules that name a chat it may not see. */
   claudeRules(): Rule[] {
-    return this.state.rules.filter((r) => r.people.every((p) => this.claudeMay(p.id)))
+    return this.state.rules.filter((r) => r.id !== ASSISTANT && r.people.every((p) => this.claudeMay(p.id)))
+  }
+
+  /** User only. One place for everything about talking with Claude: its name, its chats, its character. */
+  saveAssistant(input: { name: string; chats: Rule['people']; character: string }) {
+    for (const c of input.chats) {
+      assertAllowed(c.id)
+      if (!this.claudeMay(c.id)) throw new Error(`Claude has no access to ${c.name}. Allow it in the Claude tab first.`)
+    }
+    this.setAssistantName(input.name)
+    const others = this.state.rules.filter((r) => r.id !== ASSISTANT)
+    this.cancelPending((ruleId) => ruleId === ASSISTANT)
+    this.quiet.delete(ASSISTANT)
+    this.state.rules = others
+    if (input.chats.length) {
+      const rule = ruleInput.parse({
+        id: ASSISTANT,
+        name: 'Assistant',
+        people: input.chats,
+        ownMessages: true,
+        context: true,
+        delaySeconds: 1,
+        cooldownMinutes: 0,
+        action: { type: 'claude', instructions: input.character },
+      })
+      this.state.rules = [...others, rule as Rule]
+    }
+    const where = input.chats.map((c) => c.name).join(', ')
+    this.log({ kind: 'rule_change', by: 'you', summary: where ? `You can talk with ${input.name.trim() || 'Claude'} in ${where}` : 'You turned the assistant off' })
   }
 
   /** With an id, changes only the given fields of that rule. Without one, adds a new rule. */
@@ -335,7 +363,7 @@ export class ChatService extends EventEmitter {
       throw new Error('Approval is on, so only the user can turn auto-replies on, in the Chatex window.')
     }
     this.state.settings.autoReply = on
-    if (!on) this.cancelPending(() => true)
+    if (!on) this.cancelPending((ruleId) => ruleId !== ASSISTANT)
     this.log({ kind: 'rule_change', by, summary: `${by === 'claude' ? 'Claude' : 'You'} turned auto-replies ${on ? 'on' : 'off'}` })
   }
 
@@ -427,12 +455,14 @@ export class ChatService extends EventEmitter {
   private handle(m: Message) {
     if (m.outgoing && this.isEcho(m)) return
     const name = this.state.settings.assistantName
-    if (this.state.settings.autoReply) {
-      for (const { rule, reason } of quietRules(this.state.rules, m, this.now(), name)) this.noteQuiet(rule, m, reason)
+    // Talking with the assistant is not an auto-reply, so that switch does not touch it.
+    const active = this.state.settings.autoReply ? this.state.rules : this.state.rules.filter((r) => r.id === ASSISTANT)
+    if (active.length) {
+      for (const { rule, reason } of quietRules(active, m, this.now(), name)) this.noteQuiet(rule, m, reason)
     }
     // Never hand Claude a chat it may not see. A fixed reply can still answer there.
-    const usable = this.state.rules.filter((r) => r.action.type === 'text' || this.claudeMay(m.chatId))
-    const fresh = this.state.settings.autoReply && this.now().getTime() - m.at <= STALE_MS
+    const usable = active.filter((r) => r.action.type === 'text' || this.claudeMay(m.chatId))
+    const fresh = this.now().getTime() - m.at <= STALE_MS
     const rule = fresh ? pickRule(usable, m, this.now(), name) : undefined
     // An own message that a rule answers is a question. Any other one means the user answered.
     if (m.outgoing && !rule) this.settle(m.chatId, true)

@@ -1,5 +1,6 @@
 import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question } from './claude-cli'
 import { unsigned } from './name'
+import { ASSISTANT } from './rules'
 import type { ChatService } from './service'
 import type { Waiting } from './types'
 
@@ -38,8 +39,7 @@ export class AutoClaude {
   }
 
   private get on() {
-    const s = this.service.state.settings
-    return s.autoClaude && s.autoReply
+    return this.service.state.settings.autoClaude
   }
 
   setOn(on: boolean) {
@@ -80,7 +80,12 @@ export class AutoClaude {
     this.abort?.abort()
   }
 
+  private allowed(w: Waiting) {
+    return w.ruleId === ASSISTANT || this.service.state.settings.autoReply
+  }
+
   private wants(w: Waiting) {
+    if (!this.allowed(w)) return false
     if (!w.incoming || this.failed.get(w.id) === w.incoming.id) return false
     return this.forced.has(w.id) || (w.incoming.at ?? w.at) >= this.notBefore
   }
@@ -90,7 +95,11 @@ export class AutoClaude {
       this.abort?.abort()
       return
     }
-    if (this.active) return
+    if (this.active) {
+      const item = this.service.state.waiting.find((w) => w.id === this.active)
+      if (item && !this.allowed(item)) this.abort?.abort() // auto-replies were just switched off
+      return
+    }
     const item = this.service.waitingForClaude().find((w) => this.wants(w))
     if (!item) return
     this.active = item.id
@@ -115,7 +124,8 @@ export class AutoClaude {
     try {
       const result = await this.ask(id, messageId)
       // A newer message leaves the item in the queue, and the next round starts over with it.
-      if (!result || !this.on || !this.current(id, messageId)) return
+      const now = this.current(id, messageId)
+      if (!result || !this.on || !now || !this.allowed(now)) return
       this.forced.delete(id)
       if (result.action === 'answer') {
         this.answers.push(Date.now())
@@ -127,7 +137,7 @@ export class AutoClaude {
       this.lastProblem = ''
     } catch (e) {
       const item = this.current(id, messageId)
-      if (!this.on || !item) return
+      if (!this.on || !item || !this.allowed(item)) return
       // Remember this first: writing to the history fires "change", which would start it again.
       this.failed.set(id, messageId)
       this.forced.delete(id)

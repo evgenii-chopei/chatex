@@ -333,6 +333,24 @@ describe('calling the assistant by name', () => {
     expect(service.waitingForClaude()).toHaveLength(1)
   })
 
+  it('keeps the assistant ahead of other rules, private from Claude, and removable', async () => {
+    service.setAutoClaude(true)
+    ask({ ownMessages: false })
+    service.saveAssistant({ name: NAME, chats: [group], character: 'x' })
+    mine('Ку')
+    await settle()
+    expect(service.waitingForClaude()).toMatchObject([{ ruleId: 'assistant' }])
+    expect(service.claudeRules().map((r) => r.id)).not.toContain('assistant')
+    expect(() => service.saveRule({ id: 'assistant', enabled: false }, 'claude')).toThrow('No rule')
+    // In a private chat, the other person usually writes to the user, not to the assistant.
+    service.saveAssistant({ name: NAME, chats: [{ id: '201', name: 'Olena' }], character: '' })
+    tg.receive('201', 'dinner?')
+    await settle()
+    expect(service.waitingForClaude().find((w) => w.chatId === '201')?.unclear).toBe(true)
+    service.saveAssistant({ name: NAME, chats: [], character: '' })
+    expect(service.state.rules).toHaveLength(1)
+  })
+
   it('still takes an own message as the answer in other chats', async () => {
     ask()
     ask({ people: [], ownMessages: false })

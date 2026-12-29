@@ -4,6 +4,9 @@ import type { Message, Rule } from './types'
 /** Telegram's own service account. It delivers login codes, so nothing here may touch it. */
 export const PROTECTED_CHATS = new Set(['777000'])
 
+/** The rule behind the Assistant tab: chats where the user talks with Claude. */
+export const ASSISTANT = 'assistant'
+
 const minutes = (hhmm: string) => {
   const [h, m] = hhmm.split(':').map(Number)
   return h * 60 + m
@@ -32,8 +35,7 @@ function covers(rule: Rule, m: Message): boolean {
 /** True when only the conversation can tell if the message is meant for the assistant. */
 export function isUnclear(rule: Rule, m: Message, name = ''): boolean {
   if (!rule.context || !rule.people.some((p) => p.id === m.chatId)) return false
-  if (m.mentioned || callsName(m.text, name)) return false
-  return m.outgoing || m.chatKind === 'group'
+  return !m.mentioned && !callsName(m.text, name)
 }
 
 /** Why a rule stays quiet: a reason to show the user, or null when it applies. */
@@ -66,7 +68,7 @@ export function quietRules(rules: Rule[], m: Message, now: Date, name = ''): { r
 /** Rules about certain people win over rules for everyone. Otherwise the first one wins. */
 export function pickRule(rules: Rule[], m: Message, now: Date, name = ''): Rule | undefined {
   const hits = rules.filter((r) => ruleMatches(r, m, now, name))
-  return hits.find((r) => r.people.length > 0) ?? hits[0]
+  return hits.find((r) => r.id === ASSISTANT) ?? hits.find((r) => r.people.length > 0) ?? hits[0]
 }
 
 export function fillTemplate(text: string, m: Message): string {

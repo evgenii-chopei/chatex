@@ -20,6 +20,9 @@ const kindOf = (p: Peer): ChatKind => {
   return p.chatType === 'channel' ? 'channel' : 'group'
 }
 
+const isSelf = (p: Peer) => p.type === 'user' && p.isSelf
+const titleOf = (p: Peer) => (isSelf(p) ? 'Saved Messages' : p.displayName)
+
 const describe = (m: TgMessage): string => {
   if (m.isService) return '[service message]'
   const media = m.media && m.media.type !== 'webpage' ? `[${m.media.type.replaceAll('_', ' ')}]` : ''
@@ -29,12 +32,13 @@ const describe = (m: TgMessage): string => {
 const toMessage = (m: TgMessage): Message => ({
   id: String(m.id),
   chatId: String(m.chat.id),
-  chatTitle: m.chat.displayName,
+  chatTitle: titleOf(m.chat),
   chatKind: kindOf(m.chat),
   senderId: String(m.sender.id),
   senderName: m.sender.displayName,
   senderIsBot: m.sender.type === 'user' && m.sender.isBot,
-  outgoing: m.isOutgoing,
+  // Saved Messages holds only the user's own messages, whatever Telegram's flag says.
+  outgoing: m.isOutgoing || isSelf(m.chat),
   mentioned: m.isMention,
   text: describe(m),
   at: m.date.getTime(),
@@ -42,7 +46,7 @@ const toMessage = (m: TgMessage): Message => ({
 
 const toChat = (d: Dialog): Chat => ({
   id: String(d.peer.id),
-  title: d.peer.displayName,
+  title: titleOf(d.peer),
   kind: kindOf(d.peer),
   username: d.peer.username ?? undefined,
   unread: d.unreadCount,
@@ -88,7 +92,7 @@ class TelegramMessenger implements Messenger {
   }
 
   async title(chatId: string) {
-    return (await this.tg.getPeer(Number(chatId))).displayName
+    return titleOf(await this.tg.getPeer(Number(chatId)))
   }
 
   async send(chatId: string, text: string, opts: { replyToId?: string } = {}) {
