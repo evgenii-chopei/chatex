@@ -227,6 +227,42 @@ describe('chat access', () => {
   })
 })
 
+describe('why a rule stays quiet', () => {
+  const aiTest = { id: '-301', name: 'Weekend hike' }
+  const reason = (id: string) => service.quiet.get(id)?.reason
+
+  it('answers a mention in a group picked by name, without the groups option', async () => {
+    const rule = service.saveRule(text({ people: [aiTest], groups: false }), 'you')
+    tg.receive('-301', '@me', { outgoing: true })
+    expect(reason(rule.id)).toBe('you sent it yourself')
+    tg.receive('-301', 'hello all')
+    expect(reason(rule.id)).toContain('nobody mentioned you')
+    tg.receive('-301', '@me', { mentioned: true })
+    expect(reason(rule.id)).toBeUndefined()
+    await settle()
+    expect(tg.sent).toMatchObject([{ chatId: '-301' }])
+  })
+
+  it('still ignores groups that were not picked', async () => {
+    service.saveRule(text({ people: [{ id: '203', name: 'Sofia' }] }), 'you')
+    tg.receive('-301', '@me', { mentioned: true, senderId: '203' })
+    await settle()
+    expect(tg.sent).toEqual([])
+  })
+
+  it('names words, hours and cooldown, and says nothing about unrelated chats', async () => {
+    const words = service.saveRule(text({ name: 'w', people: [{ id: '201', name: 'Olena' }], keywords: ['invoice'] }), 'you')
+    const hours = service.saveRule(text({ name: 'h', people: [{ id: '202', name: 'Marko' }], hours: { from: '23:00', to: '07:00' } }), 'you')
+    const cool = service.saveRule(text({ name: 'c', people: [{ id: '203', name: 'Sofia' }] }), 'you')
+    for (const id of ['201', '202', '203']) tg.receive(id, 'hi')
+    await settle()
+    tg.receive('203', 'again')
+    expect(reason(words.id)).toContain('words')
+    expect(reason(hours.id)).toContain('hours')
+    expect(reason(cool.id)).toContain('already answered')
+  })
+})
+
 describe('rules', () => {
   it('changes only the given fields', () => {
     const rule = service.saveRule(text({ keywords: ['a'] }), 'you')

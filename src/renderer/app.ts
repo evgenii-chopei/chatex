@@ -8,6 +8,7 @@ interface Snapshot {
   telegram: TelegramStatus
   state: State
   claudeSeen: number | null
+  quiet: Record<string, { at: number; chatTitle: string; reason: string }>
   auto: { status: ClaudeStatus | null; active: string | null; stuck: string[] }
   encrypted: boolean
   builtInKeys: boolean
@@ -262,7 +263,7 @@ function entry(a: Activity): HTMLElement {
 
 const describeRule = (r: Rule) => {
   const parts = [r.people.length ? r.people.map((p) => p.name).join(', ') : 'Everyone']
-  if (r.groups) parts.push('groups when mentioned')
+  if (r.groups) parts.push(r.people.length ? 'also when they mention me in groups' : 'groups when mentioned')
   if (r.keywords.length) parts.push(`“${r.keywords.join('”, “')}”`)
   parts.push(r.hours ? `${r.hours.from} to ${r.hours.to}` : 'any time')
   return parts.join(' · ')
@@ -283,7 +284,12 @@ function rulesPage(): Child[] {
         h('p', { className: 'meta' }, describeRule(r)),
         r.action.type === 'text'
           ? h('p', { className: 'bubble out' }, r.action.text)
-          : h('p', { className: 'bubble out claude' }, h('strong', {}, 'Claude answers'), r.action.instructions && `: ${r.action.instructions}`))),
+          : h('p', { className: 'bubble out claude' }, h('strong', {}, 'Claude answers'), r.action.instructions && `: ${r.action.instructions}`),
+        r.enabled && r.action.type === 'claude' && !settings.autoClaude && h('p', { className: 'note' },
+          'Background answers are off, so messages wait until you ask Claude. ',
+          h('button', { className: 'link', onclick: () => { page = 'claude'; draw(); void call('checkClaude') } }, 'Turn them on')),
+        r.enabled && snap.quiet[r.id] && h('p', { className: 'meta' },
+          `No reply to the last message in ${snap.quiet[r.id].chatTitle} (${clock(snap.quiet[r.id].at)}), because ${snap.quiet[r.id].reason}.`))),
     !rules.length && h('p', { className: 'meta' }, 'No rules yet. A rule can cover everyone or only certain people.'),
     h('button', { className: 'primary', onclick: () => { editing = {}; draw() } }, 'Add auto-reply'),
   ]
@@ -339,7 +345,6 @@ function editor(r: Partial<Rule>): HTMLElement {
   const picker = chatPicker(r.people ?? [], {
     kinds: ['person', 'group'],
     empty: 'Everyone. Search to limit it to certain people.',
-    onPick: (c) => c.kind === 'group' && ((groups as HTMLInputElement).checked = true),
   })
   const groups = h('input', { type: 'checkbox', checked: r.groups ?? false })
 
@@ -393,7 +398,8 @@ function editor(r: Partial<Rule>): HTMLElement {
     h('h1', {}, r.id ? 'Edit auto-reply' : 'New auto-reply'),
     h('label', {}, 'Name', name),
     h('fieldset', {}, h('legend', {}, 'Who'), picker.el,
-      h('label', { className: 'inline' }, groups, 'Also in groups, when someone mentions me')),
+      h('small', {}, 'In a group, Chatex answers only when someone else mentions you or replies to you.'),
+      h('label', { className: 'inline' }, groups, 'Also in all other groups, when someone mentions me')),
     h('fieldset', {}, h('legend', {}, 'When'),
       h('label', {}, 'Only if the message has any of these words', keywords, h('small', {}, 'Separate words with commas.')),
       h('label', { className: 'inline' }, limited, 'Only at certain hours'), hours),

@@ -121,3 +121,4 @@ dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .picker, .choices { display: grid; gap: 8px; }
 .path { align-items: end; flex-wrap: nowrap; }
 .path label { flex: 1; }
+.note { color: var(--needs); }

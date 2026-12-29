@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
-import { PROTECTED_CHATS, fillTemplate, pickRule } from './rules'
+import { PROTECTED_CHATS, fillTemplate, pickRule, quietRules } from './rules'
 import type { Access, Activity, Message, Messenger, Rule, State, Waiting } from './types'
 
 const MAX_ACTIVITY = 2000
@@ -44,6 +44,8 @@ export class ChatService extends EventEmitter {
   private pending = new Map<string, NodeJS.Timeout>()
   private lastReply = new Map<string, number>()
   private recentAuto: number[] = []
+  /** Per rule, the last message it did not answer and why. For the window only, never saved. */
+  readonly quiet = new Map<string, { at: number; chatTitle: string; reason: string }>()
 
   constructor(
     readonly state: State,
@@ -261,6 +263,7 @@ export class ChatService extends EventEmitter {
     this.state.rules = existing
       ? this.state.rules.map((r) => (r.id === rule.id ? rule : r))
       : [...this.state.rules, rule]
+    this.quiet.delete(rule.id)
     if (existing) this.cancelPending((ruleId) => ruleId === rule.id)
     this.log({
       kind: 'rule_change',
@@ -350,7 +353,16 @@ export class ChatService extends EventEmitter {
 
   // ---- auto-reply ----
 
+  private noteQuiet(rule: Rule, m: Message, reason: string | null) {
+    if (reason) this.quiet.set(rule.id, { at: m.at, chatTitle: m.chatTitle, reason })
+    else if (!this.quiet.delete(rule.id)) return
+    this.emit('change')
+  }
+
   private handle(m: Message) {
+    if (this.state.settings.autoReply) {
+      for (const { rule, reason } of quietRules(this.state.rules, m, this.now())) this.noteQuiet(rule, m, reason)
+    }
     if (m.outgoing) {
       this.settle(m.chatId)
       return
@@ -370,7 +382,8 @@ export class ChatService extends EventEmitter {
       this.changed()
       return
     }
-    if (this.inCooldown(rule, key)) return
+    if (this.inCooldown(rule, key)) return this.noteQuiet(rule, m, `it already answered this chat in the last ${rule.cooldownMinutes} minutes`)
+    this.noteQuiet(rule, m, null)
     clearTimeout(this.pending.get(key))
     this.pending.set(
       key,

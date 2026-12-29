@@ -64,7 +64,7 @@ A new messenger implements `Messenger` in `src/core/types.ts`.
 - The local socket is open only to your user and needs a token. Nothing listens on the network.
 - You choose which chats Claude can use: all, only some, or all except some. The app enforces it, not Claude. Hidden chats stay out of its lists, searches, queue and history.
 - Telegram's service chat, where login codes arrive, is off limits to rules and to Claude.
-- Rules skip bots and channels, answer groups only on a mention, wait before replying, and stop at 30 replies an hour.
+- Rules skip bots and channels, answer groups only when someone else mentions you, wait before replying, and stop at 30 replies an hour.
 - Messages can contain text meant to trick Claude. Turn on "Ask me before Claude sends anything" if Claude runs unattended.
 - Automating a personal account carries some risk of limits from Telegram. Keep replies few and personal. Its [API terms](https://core.telegram.org/api/terms) also forbid using Telegram data to train AI models, so check the model training setting in your Claude account.
 

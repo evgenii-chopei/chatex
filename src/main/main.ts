@@ -99,6 +99,7 @@ async function main() {
       telegram: status(),
       state: { ...service.state, activity: service.activity({ limit: 200 }) },
       claudeSeen,
+      quiet: Object.fromEntries(service.quiet),
       auto: { status: auto.status, active: auto.active, stuck: auto.stuck() },
       encrypted,
       builtInKeys: Boolean(builtInKeys),

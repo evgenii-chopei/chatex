@@ -89,7 +89,7 @@ tool('save_rule', 'Add or change a rule', 'Without an id, adds an auto-reply rul
   name: z.string().max(80).optional().describe('Short name. Required for a new rule.'),
   enabled: z.boolean().optional(),
   people: z.array(z.object({ id, name: z.string() })).optional().describe('Certain people or groups. Empty means everyone.'),
-  groups: z.boolean().optional().describe('Also answer in groups, only when the user is mentioned or replied to'),
+  groups: z.boolean().optional().describe('Also answer in groups that are not listed in people, only when the user is mentioned or replied to. Groups listed in people always count, with the same mention condition.'),
   keywords: z.array(z.string()).optional().describe('Only messages with any of these words. Empty means all.'),
   hours: z.object({ from: z.string(), to: z.string() }).nullable().optional().describe('Local time window as HH:MM. May cross midnight. Null means always.'),
   delaySeconds: z.number().int().min(0).max(3600).optional().describe('Wait before replying. Cancelled if the user answers first.'),
