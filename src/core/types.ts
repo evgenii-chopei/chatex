@@ -128,6 +128,13 @@ export interface Rule {
   action: RuleAction
 }
 
+export interface Part {
+  id: string
+  sender: string
+  text: string
+  own: boolean
+}
+
 /** A message waiting for Claude to answer, or a Claude draft waiting for the user. */
 export interface Waiting {
   id: string
@@ -135,7 +142,12 @@ export interface Waiting {
   kind: 'for_claude' | 'for_you'
   chatId: string
   chatTitle: string
+  /** The newest message, with the text of all that came together. */
   incoming?: { id: string; sender: string; text: string; at?: number; own?: boolean }
+  /** The same messages one by one, because different people may have written them. */
+  parts?: Part[]
+  /** The message to answer, if it is not the newest one. */
+  target?: string
   instructions?: string
   draft?: string
   ruleName?: string

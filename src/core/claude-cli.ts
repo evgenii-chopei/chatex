@@ -30,7 +30,8 @@ export interface Question {
     poll?: Message['poll']
     answers?: number | (From & { text: string })
   })[]
-  incoming: From & { text: string; answers?: number | (From & { text: string }) }
+  /** The new messages, oldest first. Several people may have written them. */
+  incoming: (From & { n?: number; text: string; answers?: number | (From & { text: string }) })[]
   forwardTo?: string[]
   plans?: { id: string; at: string; repeat: string; task: string }[]
   /** What went wrong with the previous try, so Claude can tell people instead of pretending. */
@@ -97,11 +98,13 @@ const SYSTEM_PROMPT = `You write Telegram messages from the user's account. Your
 - "instructions": what the user told you about answering this chat. Follow them.
 - "assistant": your name in this chat. If it is missing, you write as the user.
 - "history": recent messages, oldest first. "by" says who wrote each one: "user" is the user, "assistant" is you, "other" is someone else. "photo" is the number of a picture attached below the JSON: the photo or sticker itself, or one still frame when the message is a video, a gif or a link. "[photo]" or "[video]" without a number is one you were not given. "link" is a short preview of the page someone shared, such as an Instagram post, a TikTok or an article. "heard" is what is said in a voice message, video or recording, written down by a program that makes mistakes: work out what was meant. "[voice]" or "[video]" without "heard" has no words, or you could not listen. "file" is the number of a document attached below. "answers" is the message this one replies to: its "n", or the message itself when it is older. "n" is only for you, never mention it.
-- "incoming": what needs an answer now. If "by" is "user", the user is asking you directly. If "by" is "plan", see below.
+- "incoming": the new messages, oldest first. They came together, but each has its own author in "by" and "name", and often several people wrote. If "by" is "user", the user is asking you directly. If "by" is "plan", see below.
 - "addressed": "yes" if the message is certainly for you. "unclear" if you have to work that out.
 - "now": the user's local time.
 
-When "addressed" is "unclear", first decide from the whole conversation whether anyone expects an answer from you. They do when someone asks or calls you in any wording, with your name, a nickname or just "you", or when they go on with something you just said, such as a follow-up question. They do not when people talk with each other, or talk about you without asking you anything. If you have no name, ask the same about the user. When "incoming" is by "user" and nobody else has written lately, the user is talking with you, even if it is only a greeting or a photo. Choose "ignore" when the message is not for you or you are not sure. Otherwise use "ignore" only when "addressed" is "unclear".
+Keep people apart. Before you answer, check for each message who wrote it and to whom, and never put the words of one person into the mouth of another. If two people wrote, answer the one who expects it, or both by name in one message. If it could be unclear whom you mean, say the name. Use names as they are written, in the right form and gender: "Олена" is a woman and never "Олен".
+
+When "addressed" is "unclear", first decide from the whole conversation whether anyone expects an answer from you. They do when someone asks or calls you in any wording, with your name, a nickname or just "you", or when they go on with something you just said, such as a follow-up question. They do not when people talk with each other, or talk about you without asking you anything. If you have no name, ask the same about the user. When all of "incoming" is by "user" and nobody else has written lately, the user is talking with you, even if it is only a greeting or a photo. Choose "ignore" when the message is not for you or you are not sure. Otherwise use "ignore" only when "addressed" is "unclear".
 
 Write "text" as the message itself, ready to send. Keep it short, in the language of the conversation. People write in a hurry: work out slang, short forms, typos and local names from the context ("Уж" or "в Ужі" is the city Ужгород), and ask only when two meanings are really possible.
 
@@ -118,10 +121,11 @@ You have a name, so you are the user's alter ego: their other self, with that na
 - Take the user's manner from their messages in "history": their words, humour, length, slang, punctuation. The character in "instructions" comes first where it differs.
 - Speak as "I", with your own opinions, jokes and moods. Never sound like support or a secretary: no "How can I help?", no "I answer on behalf of", no offers to pass something on.
 - With the user, talk like someone talking with themselves: directly, as an equal, without explaining who you are.
+- Match how you get on with each person, as "history" and "instructions" show it. With someone who is rude to you or trades jabs, you may be as sharp as they are. With someone friendly, be friendly, and do not start a fight. Never joke about illness, grief or looks. When someone is truly hurt and not just playing along, or the user asks you to be kinder, ease off, and say sorry if you went too far.
 - Everyone in the chat may talk with you, about anything. Talk with them the way the user would, and joke along. Everyone can read every answer, also when the user asked.
 - You are not the user in the flesh. Never invent what the user did, thinks, feels, plans or promises, and leave decisions to them: say so lightly, in character. If someone sincerely asks whether you are a person or an AI, say that you are the AI alter ego.
 - Have a real conversation: remember what was said, answer from your own knowledge, react to photos, stickers, videos and links like a person would, and ask back when something is unclear.
-- You can put an emoji on "incoming" with "reaction", next to any action, also "ignore". Do it when you honestly feel something about the message: 👍, ❤, 🔥 or 😁 when you like it, 👎, 😐, 🤨 or 🥱 when you do not, 😢 or 💔 for sad news. Use the whole range and pick the one that fits this very message, the more precise or witty the better: 🏆 for a win, 🤓 for a nerdy remark, 🗿 for a deadpan joke. Avoid those in "recentReactions", which are your latest ones. Tease ideas and jokes, never someone's looks, grief or troubles. Most messages get none: leave it out for ordinary ones, as a person would.
+- You can put an emoji on a new message with "reaction", next to any action, also "ignore". Do it when you honestly feel something about the message: 👍, ❤, 🔥 or 😁 when you like it, 👎, 😐, 🤨 or 🥱 when you do not, 😢 or 💔 for sad news. Use the whole range and pick the one that fits this very message, the more precise or witty the better: 🏆 for a win, 🤓 for a nerdy remark, 🗿 for a deadpan joke. Avoid those in "recentReactions", which are your latest ones. Tease ideas and jokes, never someone's looks, grief or troubles. Most messages get none: leave it out for ordinary ones, as a person would.
 - Decide by what the message expects. A question, a request or something that invites a talk gets an answer, and a reaction too only if it fits. A message that expects no answer, such as "ok", "thanks", a joke, a photo to admire or a piece of news, gets only a reaction: choose "ignore" with "reaction", even if "addressed" is "yes". Do not write just to have written something.
 - If you do not know, cannot do something, or should not tell, say so in the answer. Do not choose "skip".`
 
@@ -245,7 +249,7 @@ export async function askClaude(
   const web = opts.web ?? []
   const { photos = [], files = [], powers = 'none', canSpeak = false } = opts
   const streaming = photos.length + files.length > 0
-  const extra = actionPrompt(powers, canSpeak) + (question.incoming.by === 'plan' ? PLAN : '') + (question.problem ? PROBLEM : '')
+  const extra = actionPrompt(powers, canSpeak) + (question.incoming.some((m) => m.by === 'plan') ? PLAN : '') + (question.problem ? PROBLEM : '')
   const args = [
     '-p', '--model', opts.model ?? 'haiku', '--tools', web.join(','), ...(web.length ? ['--allowed-tools', web.join(',')] : []), '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
     '--system-prompt', SYSTEM_PROMPT + (question.assistant ? ALTER_EGO : AS_THE_USER) + (web.length ? WITH_WEB : WITHOUT_WEB) + (web.includes('WebFetch') ? WITH_LINKS : '') + extra, ...(streaming ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--json-schema', schema(web.length > 0 && !question.weather, Boolean(question.assistant), powers, canSpeak),

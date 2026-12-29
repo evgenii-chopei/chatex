@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { callsName, signed, unsigned } from './name'
 import { ASSISTANT, PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
 import { nextTime, stillWorthIt, type Repeat } from './schedule'
-import type { Access, Activity, Message, Messenger, Outgoing, Rule, Schedule, State, Waiting } from './types'
+import type { Access, Activity, Message, Messenger, Outgoing, Part, Rule, Schedule, State, Waiting } from './types'
 
 const MAX_ACTIVITY = 2000
 const MAX_WAITING = 200
@@ -15,6 +15,8 @@ const STALE_MS = 5 * 60_000
 /** How long a sent message is remembered, to recognise it when Telegram reports it back. */
 const ECHO_MS = 10 * 60_000
 const MAX_TEXT = 4096
+/** As many as Claude sees in the history. */
+const MAX_PARTS = 20
 const MAX_SENT_IDS = 1000
 const MAX_SCHEDULES = 30
 export const SAVED = 'Saved Messages'
@@ -56,7 +58,7 @@ type Actor = 'claude' | 'you'
  */
 export class ChatService extends EventEmitter {
   private messenger: Messenger | null = null
-  private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean; unclear: boolean; text: string; since: number }>()
+  private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean; unclear: boolean; parts: Part[]; since: number }>()
   private sent: { chatId: string; text: string; id?: string; at: number }[] = []
   /** Messages with no text to recognise them by are being sent, so what Telegram reports has to wait. */
   private flying = 0
@@ -190,7 +192,7 @@ export class ChatService extends EventEmitter {
   async claudeReact(item: Waiting, emoji: string) {
     this.assertClaudeMay(item.chatId)
     if (!item.incoming || this.state.settings.approveClaude) return
-    if (!(await this.chat.react(item.chatId, item.incoming.id, emoji))) return
+    if (!(await this.chat.react(item.chatId, item.target ?? item.incoming.id, emoji))) return
     this.log({
       kind: 'claude_reply',
       by: 'claude',
@@ -252,7 +254,7 @@ export class ChatService extends EventEmitter {
     const name = this.state.settings.assistantName
     const withCaption = media.type === 'voice' || media.type === 'file'
     const opts = {
-      ...(item.incoming && !item.task && !item.gone ? { replyToId: item.incoming.id } : {}),
+      ...(replyTo(item) ? { replyToId: replyTo(item) } : {}),
       // A voice is the user's account talking, so it always says whose voice it is.
       ...(withCaption ? { caption: signed(media.type === 'file' ? (caption ?? '') : '', name).trim() } : {}),
     }
@@ -273,7 +275,7 @@ export class ChatService extends EventEmitter {
     this.assertAsked(item)
     targets.forEach((t) => this.assertFromHere(t))
     await this.chat.remove(item.chatId, targets.map((t) => t.id))
-    if (targets.some((t) => t.id === item.incoming?.id)) item.gone = true
+    if (targets.some((t) => t.id === replyTo(item))) item.gone = true
     this.did(item, `deleted ${targets.length === 1 ? 'a message' : `${targets.length} messages`}`, targets.map((t) => t.text).join('\n'))
   }
 
@@ -466,7 +468,7 @@ export class ChatService extends EventEmitter {
     // Take it off the queue before sending, so two answers can't both go out.
     this.drop(id)
     try {
-      await this.send(item.chatId, text, { replyToId: item.task || item.gone ? undefined : item.incoming?.id })
+      await this.send(item.chatId, text, { replyToId: replyTo(item) })
     } catch (e) {
       this.state.waiting.push(item)
       this.changed()
@@ -733,10 +735,12 @@ export class ChatService extends EventEmitter {
     const unclear = !answersMe && (isUnclear(rule, m, name) || (rule.id === ASSISTANT && !callsName(m.text, name)))
     // Only a background run can read along. A Claude chat would drown in small talk.
     if (unclear && !this.state.settings.autoClaude) return this.noteQuiet(rule, m, 'background answers are off')
+    const part: Part = { id: m.id, sender: m.senderName, text: m.text, own: m.outgoing }
     // While a question is already waiting for Claude, fold follow-ups into it.
     const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId && !w.task)
     if (rule.action.type === 'claude' && open?.incoming) {
-      open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000), at: m.at, own: open.incoming.own && m.outgoing }
+      open.parts = [...(open.parts ?? []), part].slice(-MAX_PARTS)
+      open.incoming = { id: m.id, sender: m.senderName, text: together(open.parts), at: m.at, own: open.incoming.own && m.outgoing }
       open.unclear = open.unclear && unclear
       this.changed()
       return
@@ -746,9 +750,9 @@ export class ChatService extends EventEmitter {
     const before = this.pending.get(key)
     clearTimeout(before?.timer)
     // Small talk right after a question must not push the question out.
-    const text = before && rule.action.type === 'claude' ? `${before.text}\n${m.text}`.slice(-4000) : m.text
+    const parts = before && rule.action.type === 'claude' ? [...before.parts, part].slice(-MAX_PARTS) : [part]
     const next = {
-      text,
+      parts,
       own: m.outgoing && (before?.own ?? true),
       unclear: unclear && (before?.unclear ?? true),
       since: before?.since ?? Date.now(),
@@ -760,7 +764,7 @@ export class ChatService extends EventEmitter {
         ...next,
         timer: setTimeout(() => {
           this.pending.delete(key)
-          void this.run(rule, { ...m, text, outgoing: next.own }, key, next.unclear)
+          void this.run(rule, { ...m, text: together(parts), outgoing: next.own }, key, next.unclear, parts)
         }, delay),
       },
     )
@@ -771,7 +775,7 @@ export class ChatService extends EventEmitter {
     return last !== undefined && Date.now() - last < rule.cooldownMinutes * 60_000
   }
 
-  private async run(rule: Rule, m: Message, key: string, unclear = false) {
+  private async run(rule: Rule, m: Message, key: string, unclear = false, parts: Part[] = []) {
     if (rule.action.type === 'claude') {
       if (!this.claudeMay(m.chatId)) return // access was taken away during the delay
       this.lastReply.set(key, Date.now())
@@ -784,6 +788,7 @@ export class ChatService extends EventEmitter {
           chatId: m.chatId,
           chatTitle: m.chatTitle,
           incoming: { id: m.id, sender: m.senderName, text: m.text, at: m.at, own: m.outgoing },
+          parts,
           instructions: rule.action.instructions,
           ruleName: rule.name,
           ruleId: rule.id,
@@ -854,6 +859,14 @@ export class ChatService extends EventEmitter {
     this.emit('change')
   }
 }
+
+/** Names only when they matter: when more than one person wrote. */
+function together(parts: Part[]): string {
+  const several = new Set(parts.map((p) => p.sender)).size > 1
+  return parts.map((p) => (several ? `${p.sender}: ${p.text}` : p.text)).join('\n').slice(-4000)
+}
+
+const replyTo = (item: Waiting) => (item.task || item.gone ? undefined : (item.target ?? item.incoming?.id))
 
 function assertAllowed(chatId: string) {
   // Plain ids only. Names and phone numbers could be used to reach a protected chat.

@@ -19,6 +19,7 @@ const send = z.discriminatedUnion('type', [
 ])
 
 const chat = z.object({
+  replyTo: n.optional(),
   voice: z.enum(LANGUAGES).optional(),
   send: send.optional(),
 })
@@ -39,7 +40,7 @@ export function parseActions(output: Record<string, unknown>, powers: Powers): A
 }
 
 /** Whether there is anything to do besides writing text. */
-export const doesSomething = (a: Actions) => Object.entries(a).some(([k, v]) => k !== 'voice' && v !== undefined)
+export const doesSomething = (a: Actions) => Object.entries(a).some(([k, v]) => k !== 'voice' && k !== 'replyTo' && v !== undefined)
 
 const number = { type: 'integer', description: 'The "n" of a message in "history".' }
 const numbers = { type: 'array', items: number }
@@ -48,6 +49,7 @@ const numbers = { type: 'array', items: number }
 export function actionSchema(powers: Powers, canSpeak: boolean): Record<string, unknown> {
   if (powers === 'none') return {}
   const forAnyone = {
+    replyTo: { ...number, description: 'The "n" of the message that your answer and reaction belong to. Leave it out for the newest one.' },
     ...(canSpeak ? { voice: { type: 'string', enum: LANGUAGES, description: 'Speak "text" as a voice message instead of writing it. The value is the language of the text.' } } : {}),
     send: {
       type: 'object',

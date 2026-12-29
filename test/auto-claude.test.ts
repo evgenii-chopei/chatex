@@ -59,7 +59,7 @@ it('answers with only this chat, no tools and an empty folder', async () => {
   tg.receive('201', 'Dinner at 8?')
   await until(() => expect(tg.sent).toMatchObject([{ chatId: '201', text: 'Sure!' }]))
   const [call] = calls()
-  expect(call.input).toMatchObject({ instructions: 'be kind', incoming: { by: 'other', name: 'Olena Kovalenko', text: 'Dinner at 8?' } })
+  expect(call.input).toMatchObject({ instructions: 'be kind', incoming: [{ by: 'other', name: 'Olena Kovalenko', text: 'Dinner at 8?' }] })
   expect(JSON.stringify(call.input)).not.toContain('Marko')
   expect(call.args[call.args.indexOf('--tools') + 1]).toBe('')
   expect(call.args).toContain('--strict-mcp-config')
@@ -80,7 +80,7 @@ it('answers the user in a group as a named assistant, and tells its own messages
   tg.receive('-301', 'а ще?', { outgoing: true })
   await until(() => expect(tg.sent).toHaveLength(2))
   const { input } = calls()[1]
-  expect(input).toMatchObject({ assistant: 'АІ Жендос', incoming: { by: 'user' } })
+  expect(input).toMatchObject({ assistant: 'АІ Жендос', incoming: [{ by: 'user' }] })
   expect(input.history.map((m: any) => m.by)).toEqual(['other', 'user', 'assistant', 'user'])
   expect(input.history[2].text).toBe('Жендос тут')
 })
@@ -142,7 +142,7 @@ it('holds a conversation in the assistant chats, even with auto-replies off', as
   }
   await quiet()
   expect(calls()).toHaveLength(3)
-  expect(calls()[2].input).toMatchObject({ instructions: 'ironic', assistant: 'АІ Жендос', incoming: { by: 'user', text: 'ясно' } })
+  expect(calls()[2].input).toMatchObject({ instructions: 'ironic', assistant: 'АІ Жендос', incoming: [{ by: 'user', text: 'ясно' }] })
   expect(calls()[2].input.history.slice(1).map((m: any) => m.by)).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
   tg.receive('201', 'hi')
   await quiet()
@@ -332,7 +332,7 @@ it('recognises a missing sign-in, and tries again with the next message', async 
   reply({ action: 'answer', text: 'Back' })
   tg.receive('201', 'two')
   await until(() => expect(tg.sent).toMatchObject([{ text: 'Back' }]))
-  expect(calls()[1].input.incoming.text).toBe('one\ntwo')
+  expect(calls()[1].input.incoming.map((m: any) => m.text)).toEqual(['one', 'two'])
 })
 
 it.each([['empty', ' '], ['too long', 'a'.repeat(4097)]])('treats %s text as a failure', async (_, text) => {
@@ -366,7 +366,7 @@ it('starts over when a new message arrives', async () => {
   go()
   await until(() => expect(tg.sent).toHaveLength(1))
   expect(calls()).toHaveLength(2)
-  expect(calls()[1].input.incoming.text).toBe('one\ntwo')
+  expect(calls()[1].input.incoming.map((m: any) => m.text)).toEqual(['one', 'two'])
 })
 
 it('works on one chat at a time', async () => {

@@ -30,6 +30,7 @@ In the Assistant tab you give Claude a name, a character and the chats where you
 - With "Can use the web" on, which is the default, it can search for current facts and open web pages when you ask. For weather, Chatex gets the forecast from [Open-Meteo](https://open-meteo.com) and sends it only the name of the place. Others in the chat can make it search, but not open links. It never gets Telegram tools, MCP servers or your files: Chatex gives it the last 20 messages as text and sends its answer. Search terms go to the web, so it is told to keep private details out of them.
 - It behaves as your alter ego: it picks up your manner from the chat, and everyone in the chosen chats can talk with it. It does not speak for you about plans or promises, and says it is an AI when someone sincerely asks.
 - It answers messages that expect an answer. Others may get just an emoji, when it likes them or does not. The reaction comes from your account. It never replaces your own, and there are none while answers need your approval.
+- It knows who wrote what when several people write at once, and answers the right message.
 - It sees the last four pictures in the chat: photos, stickers, and one frame of a video or GIF. It can't watch a whole video. Disappearing photos and videos are never loaded.
 - It reads Telegram's own preview of a link, with the title, text and picture. That covers most Instagram posts, TikToks and YouTube videos.
 - It reads PDF, Word, Excel, PowerPoint and text files up to 8 MB, and sees which message someone answers.

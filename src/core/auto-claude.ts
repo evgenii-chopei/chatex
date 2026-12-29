@@ -160,6 +160,8 @@ export class AutoClaude {
       if (!asked || !this.on || !now || !this.allowed(now)) return
       this.forced.delete(id)
       const { result } = asked
+      const target = asked.messages[(result.actions.replyTo ?? 0) - 1]
+      if (target) now.target = target.id
       if (result.action === 'answer') {
         this.answers.push(Date.now())
         const text = await this.act(now, asked)
@@ -300,7 +302,8 @@ export class AutoClaude {
 
   /** The message that the new one replies to, when it is too old to be in the history. */
   private async answered(item: Waiting, history: Message[]) {
-    const id = history.find((m) => m.id === item.incoming!.id)?.replyToId
+    // The newest answer to something old. Older ones are rare enough to go without.
+    const id = history.findLast((m) => m.replyToId && (item.parts ?? []).some((p) => p.id === m.id))?.replyToId
     if (!id || history.some((m) => m.id === id)) return null
     return this.service.claudeMessage(item.chatId, id).catch(() => null)
   }
@@ -350,8 +353,7 @@ export class AutoClaude {
       return n ? { answers: n } : answered && answered.id === replyToId ? { answers: from(answered) } : {}
     }
     const { incoming } = item
-    const self = history.find((m) => m.id === messageId)
-    const said = this.heard.get(`${item.chatId}:${messageId}`)
+    const parts = item.parts?.length ? item.parts : [{ id: messageId, sender: incoming!.sender, text: incoming!.text, own: Boolean(incoming!.own) }]
     const question: Question = {
       instructions: item.instructions ?? '',
       ...(name ? { assistant: name } : {}),
@@ -367,11 +369,15 @@ export class AutoClaude {
         ...(m.poll ? { poll: m.poll } : {}),
         ...answers(m.replyToId),
       })),
-      incoming: {
-        ...(item.task ? { by: 'plan' } : incoming!.own ? { by: 'user' } : { by: 'other', name: incoming!.sender }),
-        text: [incoming!.text, said].filter(Boolean).join(' '),
-        ...answers(self?.replyToId),
-      },
+      incoming: parts.map((p) => {
+        const n = history.findIndex((m) => m.id === p.id) + 1
+        return {
+          ...(n && powers !== 'none' ? { n } : {}),
+          ...(item.task ? { by: 'plan' } : p.own ? { by: 'user' } : { by: 'other', name: p.sender }),
+          text: [p.text, this.heard.get(`${item.chatId}:${p.id}`)].filter(Boolean).join(' '),
+          ...answers(history[n - 1]?.replyToId),
+        }
+      }),
       ...(powers === 'all'
         ? {
             forwardTo: this.service.forwardTargets().map((c) => c.name),

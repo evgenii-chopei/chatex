@@ -70,7 +70,7 @@ it('listens to a voice message once and answers by voice under its own name', as
   tg.files.set(m.id, new Uint8Array([7]))
   await until(() => expect(tg.media).toMatchObject([{ type: 'voice', seconds: 2, caption: 'Bot:' }]))
   expect(speech.say).toHaveBeenCalledWith('Чую!', 'uk', 6)
-  expect(calls()[0].input).toMatchObject({ incoming: { text: '[voice] чуєш мене?' } })
+  expect(calls()[0].input).toMatchObject({ incoming: [{ text: '[voice] чуєш мене?' }] })
   expect(calls()[0].input.history.at(-1).heard).toBe('чуєш мене?')
   expect(tg.sent).toEqual([])
   ask('ще раз')
@@ -138,6 +138,31 @@ it('refuses a file that could run', async () => {
   expect(tg.sent).toEqual([])
 })
 
+it('keeps two people apart, and answers and reacts to the right one', async () => {
+  reply({ action: 'answer', text: 'Respect, Olena', replyTo: 2, reaction: '❤' })
+  const olena = tg.receive('-301', 'Bot, I made it. What do you say?', { sender: 'Olena Kovalenko', senderId: '201' })
+  tg.receive('-301', 'Off to complain', { sender: 'Sofia Melnyk', senderId: '203' })
+  await until(() => expect(tg.reactions).toHaveLength(1))
+  expect(calls().at(-1).input.incoming).toEqual([
+    { n: 2, by: 'other', name: 'Olena Kovalenko', text: 'Bot, I made it. What do you say?' },
+    { n: 3, by: 'other', name: 'Sofia Melnyk', text: 'Off to complain' },
+  ])
+  expect(tg.sent).toMatchObject([{ text: 'Bot: Respect, Olena', replyToId: olena.id }])
+  expect(tg.reactions[0].messageId).toBe(olena.id)
+  expect(service.activity().find((a) => a.outgoing === 'Bot: Respect, Olena')?.incoming).toBe('Olena Kovalenko: Bot, I made it. What do you say?\nSofia Melnyk: Off to complain')
+})
+
+it('keeps them apart too when the second writes while Claude is thinking', async () => {
+  writeFileSync(file('hold'), '')
+  reply({ action: 'answer', text: 'ok' })
+  tg.receive('-301', 'Bot, one', { sender: 'Olena Kovalenko', senderId: '201' })
+  await until(() => expect(calls()).toHaveLength(1))
+  tg.receive('-301', 'two', { sender: 'Sofia Melnyk', senderId: '203' })
+  rmSync(file('hold'))
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls().at(-1).input.incoming.map((m: any) => [m.name, m.text])).toEqual([['Olena Kovalenko', 'Bot, one'], ['Sofia Melnyk', 'two']])
+})
+
 it('reads documents and knows what was answered', async () => {
   const doc = tg.receive('-301', '[document]', { outgoing: true, at: 1, file: { name: 'plan.txt', mime: 'text/plain', size: 5 } })
   tg.files.set(doc.id, strToU8('Hut at 9'))
@@ -147,7 +172,7 @@ it('reads documents and knows what was answered', async () => {
   const { content } = calls()[0].input.message
   const question = JSON.parse(content[0].text)
   expect(question.history[1].file).toBe(1)
-  expect(question.incoming.answers).toBe(2)
+  expect(question.incoming[0].answers).toBe(2)
   expect(content[1].text).toContain('Hut at 9')
 })
 
@@ -181,7 +206,7 @@ it('plans something, does it on time, and only then', async () => {
   await until(() => expect(tg.sent).toHaveLength(2))
   expect(tg.sent[1]).toEqual({ chatId: '-301', text: 'Bot: Tent!', replyToId: undefined })
   expect(tg.done).toEqual([])
-  expect(calls()[1].input.incoming).toEqual({ by: 'plan', text: 'Remind about the tent' })
+  expect(calls()[1].input.incoming).toEqual([{ by: 'plan', text: 'Remind about the tent' }])
   expect(service.state.schedules[0].at).toBe(new Date(2027, 0, 6, 9).getTime())
 
   // The computer was off all morning.
