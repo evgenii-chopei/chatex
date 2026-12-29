@@ -119,3 +119,5 @@ dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--ground); padding: 9px 16px; border-radius: 10px; max-width: 80vw; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .picker, .choices { display: grid; gap: 8px; }
+.path { align-items: end; flex-wrap: nowrap; }
+.path label { flex: 1; }

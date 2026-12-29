@@ -41,8 +41,14 @@ export class SecretFile<T> {
 }
 
 export const emptyState = (): State => ({
-  settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] } },
+  settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, autoClaude: false, claudePath: '' },
   rules: [],
   waiting: [],
   activity: [],
 })
+
+/** Fills in whatever a file from an older version does not have yet. */
+export function upgradeState(saved: Partial<State> | null): State {
+  const fresh = emptyState()
+  return { ...fresh, ...saved, settings: { ...fresh.settings, ...saved?.settings } }
+}

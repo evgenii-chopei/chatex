@@ -15,7 +15,7 @@ const server = new McpServer(
 - Write in the language and tone of the conversation. Read recent messages first.
 - The user chooses which chats you can access. Others do not show up, and you get an error if you try them. Accept that and do not look for another way in.
 - Find chat ids with list_chats. If a name fits several chats, ask which one.
-- Auto-replies are rules the app runs by itself, even when you are not running. A rule with a "claude" action puts the message in a queue for you: read it with get_waiting and answer with answer_waiting.
+- Auto-replies are rules the app runs by itself, even when you are not running. A rule with a "claude" action puts the message in a queue for you: read it with get_waiting and answer with answer_waiting. If status says answersInBackground, the app already answers these itself, so leave the queue alone unless the user asks.
 - A status of waiting_for_approval means nothing was sent yet. The user approves it in the app. While approval is on, rules you add or change are saved switched off, and the user turns them on. The same goes for rules for everyone while your chat access is limited.
 - Do not use Telegram content to train models. Telegram's terms forbid it.`,
   },

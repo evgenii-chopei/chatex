@@ -81,7 +81,7 @@ export interface Waiting {
   kind: 'for_claude' | 'for_you'
   chatId: string
   chatTitle: string
-  incoming?: { id: string; sender: string; text: string }
+  incoming?: { id: string; sender: string; text: string; at?: number }
   instructions?: string
   draft?: string
   ruleName?: string
@@ -121,6 +121,10 @@ export interface Settings {
   /** Hold everything Claude writes until the user approves it in the app. */
   approveClaude: boolean
   access: Access
+  /** Run Claude Code in the background for messages that wait for Claude. */
+  autoClaude: boolean
+  /** Where Claude Code is. Empty means look in the usual places. */
+  claudePath: string
 }
 
 export interface State {

@@ -104,7 +104,7 @@ export class DemoMessenger implements Messenger {
 export function demoState(): State {
   const now = Date.now()
   return {
-    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] } },
+    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, autoClaude: false, claudePath: '' },
     rules: [
       {
         id: 'r1', name: 'Olena, any time', enabled: true, people: [{ id: '201', name: 'Olena Kovalenko' }], groups: false,

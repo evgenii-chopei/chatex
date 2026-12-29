@@ -4,6 +4,7 @@ Your Telegram chats, with auto-replies and a door for Claude. Chatex is a deskto
 
 - **Auto-replies** for everyone or for certain people, by keyword and time of day. A rule sends a fixed text, or hands the message to Claude.
 - **Claude** can read and search chats, send messages, answer what is waiting, improve the rules and send you updates.
+- **Background answers.** Chatex can run Claude Code by itself for messages a rule hands to Claude, with no Claude chat open.
 - **Everything stays local.** There is no Chatex server. What Claude reads goes to Claude, and nowhere else.
 
 ## Start
@@ -19,6 +20,17 @@ npm run demo     # invented chats, no Telegram account needed
 1. **App keys, once.** Telegram requires every app to have its own keys. Create them at [my.telegram.org/apps](https://my.telegram.org/apps) and paste them into Chatex.
 2. **Sign in.** On your phone, open Telegram, Settings, Devices, Link Desktop Device, and scan the code.
 3. **Connect Claude.** In the Claude tab, press Connect to Claude and then Install. For Claude Code, press Copy command and paste it in a terminal.
+
+### Background answers
+
+Off by default. You need [Claude Code](https://code.claude.com/docs) on the same computer, signed in with `claude auth login`. Then turn on "Answer in the background" in the Claude tab.
+
+For each message in the queue, Chatex runs `claude -p` with the last 20 messages of that chat and the rule's instructions. Claude returns a reply or skips. Chatex sends the reply, or shows it as a draft if approval is on.
+
+- The run has no tools, no MCP servers and none of your Claude Code settings, so a message can't make it read or write other chats.
+- One run at a time, at most 30 an hour, 60 seconds each. Each run counts toward your Claude plan.
+- If you answer first, nothing is sent. If a new message arrives meanwhile, Claude starts over with it.
+- A failed message stays in the queue with a "Let Claude try again" button. Messages older than 5 minutes when Chatex starts are left for you.
 
 To ship an app that opens straight on the QR code, build it with your keys. They can be read out of the built app, so never commit them, and use keys made for this app only.
 
@@ -39,6 +51,7 @@ Telegram  <-->  Chatex app  <-- local socket -->  Chatex.mcpb  <-->  Claude
 | Part | Where |
 | --- | --- |
 | Rules, queue, history | `src/core/service.ts` |
+| Background answers | `src/core/auto-claude.ts`, `src/core/claude-cli.ts` |
 | Telegram | `src/core/telegram.ts` |
 | What Claude may call | `src/core/claude-api.ts`, `src/mcp/index.ts` |
 | Window | `src/renderer/` |

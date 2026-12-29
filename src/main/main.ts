@@ -1,11 +1,12 @@
 import { copyFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard, ipcMain, nativeImage, safeStorage, shell } from 'electron'
+import { AutoClaude } from '../core/auto-claude'
 import { bridgeDir, startBridgeServer } from '../core/bridge-server'
 import { claudeApi } from '../core/claude-api'
 import { DemoMessenger, demoState } from '../core/demo'
 import { ChatService } from '../core/service'
-import { SecretFile, emptyState, plainCodec, type Codec } from '../core/store'
+import { SecretFile, upgradeState, plainCodec, type Codec } from '../core/store'
 import { TelegramAccount, type Credentials, type TelegramStatus } from '../core/telegram'
 import type { State } from '../core/types'
 
@@ -40,7 +41,7 @@ async function main() {
   const loginFile = new SecretFile<Credentials | null>(data('login'), codec)
   const stateFile = new SecretFile<State>(data('state'), codec)
 
-  const service = new ChatService(demo ? demoState() : (stateFile.read() ?? emptyState()), (s) => {
+  const service = new ChatService(demo ? demoState() : upgradeState(stateFile.read()), (s) => {
     if (!demo) stateFile.write(s)
   })
 
@@ -70,6 +71,9 @@ async function main() {
 
   // ---- Claude ----
 
+  const auto = new AutoClaude(service, { changed, problem: notify })
+  app.on('before-quit', () => auto.close())
+
   const api = claudeApi(service, status)
   await startBridgeServer(
     (method, params) => {
@@ -95,6 +99,7 @@ async function main() {
       telegram: status(),
       state: { ...service.state, activity: service.activity({ limit: 200 }) },
       claudeSeen,
+      auto: { status: auto.status, active: auto.active, stuck: auto.stuck() },
       encrypted,
       builtInKeys: Boolean(builtInKeys),
       openAtLogin: app.getLoginItemSettings().openAtLogin,
@@ -114,6 +119,10 @@ async function main() {
     deleteRule: (id: string) => service.deleteRule(id, 'you'),
     setAutoReply: (on: boolean) => service.setAutoReply(on, 'you'),
     setApproveClaude: (on: boolean) => service.setApproveClaude(on),
+    setAutoClaude: (on: boolean) => auto.setOn(on),
+    setClaudePath: (path: string) => auto.setPath(path),
+    checkClaude: () => auto.check(),
+    retryClaude: (id: string) => auto.retry(id),
     setAccess: (access: any) => service.setAccess(access),
     setOpenAtLogin: (on: boolean) => {
       app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] })

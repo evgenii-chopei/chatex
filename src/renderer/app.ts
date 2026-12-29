@@ -1,4 +1,5 @@
 import QRCode from 'qrcode'
+import type { ClaudeStatus } from '../core/claude-cli'
 import type { RuleInput } from '../core/service'
 import type { TelegramStatus } from '../core/telegram'
 import type { Access, Activity, Chat, ChatKind, Rule, State, Waiting } from '../core/types'
@@ -7,6 +8,7 @@ interface Snapshot {
   telegram: TelegramStatus
   state: State
   claudeSeen: number | null
+  auto: { status: ClaudeStatus | null; active: string | null; stuck: string[] }
   encrypted: boolean
   builtInKeys: boolean
   openAtLogin: boolean
@@ -90,7 +92,7 @@ function draw() {
   const step = snap.telegram.step
   // Redrawing would wipe what the user is typing, so leave open forms alone.
   if (step === 'online' && editing && root.querySelector('.editor')) return
-  const typing = document.activeElement?.closest('[data-keep]')
+  const typing = document.activeElement?.matches('[data-keep] :is(input, textarea)')
   if (typing && step === drawnStep && !(snap.telegram.step === 'password' && snap.telegram.wrong)) return
   drawnStep = step
   const top = root.querySelector('main')?.scrollTop ?? 0
@@ -172,7 +174,7 @@ function shell(): HTMLElement {
   const { state } = snap
   const forYou = state.waiting.filter((w) => w.kind === 'for_you').length
   const tab = (id: Page, label: string, badge = 0) =>
-    h('button', { className: 'tab', 'aria-current': page === id ? 'page' : undefined, onclick: () => { page = id; editing = null; draw() } },
+    h('button', { className: 'tab', 'aria-current': page === id ? 'page' : undefined, onclick: () => { page = id; editing = null; draw(); if (id === 'claude') void call('checkClaude') } },
       label, badge > 0 && h('span', { className: 'badge' }, String(badge)))
   const account = snap.telegram.step === 'online' ? snap.telegram.account : null
 
@@ -214,7 +216,10 @@ function activityPage(): Child[] {
       h('article', { className: 'card' },
         h('header', {}, h('strong', {}, w.chatTitle), h('time', {}, clock(w.at))),
         h('p', { className: 'bubble in' }, w.incoming?.text),
-        h('div', { className: 'row' }, h('button', { onclick: () => call('dismiss', w.id) }, 'I’ll answer myself')))))
+        snap.auto.active === w.id && h('p', { className: 'meta' }, 'Claude is writing…'),
+        h('div', { className: 'row' },
+          snap.auto.stuck.includes(w.id) && h('button', { onclick: () => call('retryClaude', w.id) }, 'Let Claude try again'),
+          h('button', { onclick: () => call('dismiss', w.id) }, 'I’ll answer myself')))))
   }
 
   let day = ''
@@ -352,7 +357,7 @@ function editor(r: Partial<Rule>): HTMLElement {
   const reply = h('textarea', { rows: 3, value: r.action?.type === 'text' ? r.action.text : '', placeholder: 'Hi {first_name}, I’ll write back in the morning.' })
   const instructions = h('textarea', { rows: 3, value: r.action?.type === 'claude' ? r.action.instructions : '', placeholder: 'Warm and short. Never promise a time I have not confirmed.' })
   const replyField = h('label', {}, 'Message', reply, h('small', {}, '{first_name} and {name} are filled in for you.'))
-  const claudeField = h('label', {}, 'How should Claude answer?', instructions, h('small', {}, 'The message waits until Claude is running and picks it up.'))
+  const claudeField = h('label', {}, 'How should Claude answer?', instructions, h('small', {}, snap.state.settings.autoClaude ? 'Chatex asks Claude in the background.' : 'The message waits until you ask Claude to answer it. To have Chatex do that by itself, turn on background answers in the Claude tab.'))
 
   const delay = h('input', { type: 'number', min: 0, max: 3600, value: String(r.delaySeconds ?? 20) })
   const cooldown = h('input', { type: 'number', min: 0, max: 10080, value: String(r.cooldownMinutes ?? (isClaude ? 0 : 60)) })
@@ -409,6 +414,30 @@ function editor(r: Partial<Rule>): HTMLElement {
 
 // ---- Claude ----
 
+function autoCard(): HTMLElement {
+  const { settings } = snap.state
+  const { status } = snap.auto
+  const text = !status
+    ? 'Checking for Claude Code…'
+    : {
+        ready: 'Claude Code is ready.',
+        missing: 'Claude Code was not found. Install it, or enter where it is.',
+        signed_out: 'Claude Code is not signed in. Run “claude auth login” in a terminal, then check again.',
+        unknown: 'Claude Code was found, but Chatex could not tell if it is signed in.',
+      }[status.state]
+  const path = h('input', { value: settings.claudePath, spellcheck: false, placeholder: status?.path ?? '/path/to/claude' }) as HTMLInputElement
+  return h('article', { className: 'card' },
+    h('label', { className: 'setting' },
+      h('span', {}, h('strong', {}, 'Answer in the background'),
+        h('small', {}, 'Chatex runs Claude Code for each message a rule hands to Claude. Claude sees only that chat and has no tools. This uses your Claude plan, up to 30 times an hour.')),
+      toggle('Answer in the background', settings.autoClaude, (on) => call('setAutoClaude', on))),
+    settings.autoClaude && !settings.autoReply && h('p', { className: 'error' }, 'Paused, because auto-replies are off.'),
+    h('p', { className: `seen${status?.state === 'ready' ? ' yes' : ''}` }, text),
+    h('form', { className: 'row path', 'data-keep': true, onsubmit: (e: Event) => { e.preventDefault(); path.blur(); void call('setClaudePath', path.value) } },
+      h('label', {}, 'Location of Claude Code', path),
+      h('button', {}, 'Check again')))
+}
+
 function accessCard(access: Access): HTMLElement {
   const modes: [Access['mode'], string][] = [
     ['all', 'All chats'],
@@ -454,6 +483,7 @@ function claudePage(): Child[] {
       h('strong', {}, 'Claude Code'),
       h('p', {}, 'Copies one command. Paste it in your terminal.'),
       h('div', { className: 'row' }, h('button', { onclick: async () => { if (await call('copyClaudeCode')) toast('Command copied') } }, 'Copy command'))),
+    autoCard(),
     accessCard(state.settings.access),
     h('h2', {}, 'Things to ask'),
     h('ul', { className: 'asks' },

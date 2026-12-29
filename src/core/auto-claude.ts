@@ -1,0 +1,155 @@
+import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question } from './claude-cli'
+import type { ChatService } from './service'
+import type { Waiting } from './types'
+
+export const MAX_CLAUDE_RUNS_PER_HOUR = 30
+const STALE_MS = 5 * 60_000
+const HISTORY = 20
+
+/**
+ * Answers what rules put in the queue for Claude, by running Claude Code in the background.
+ * One run at a time. Sending goes through ChatService, so approval and chat access still apply.
+ */
+export class AutoClaude {
+  status: ClaudeStatus | null = null
+  /** The waiting item Claude is working on right now. */
+  active: string | null = null
+  /** Waiting item to the message it failed on. A new message in the chat gets a new try. */
+  private failed = new Map<string, string>()
+  private forced = new Set<string>()
+  private runs: number[] = []
+  private notBefore = Date.now() - STALE_MS
+  private abort: AbortController | null = null
+  private lastProblem = ''
+  private readonly pump = () => void this.next()
+
+  constructor(
+    private service: ChatService,
+    private hooks: { changed(): void; problem(title: string, text: string): void },
+    private timeoutMs = 60_000,
+  ) {
+    service.on('change', this.pump)
+    if (this.on) void this.check()
+    this.pump()
+  }
+
+  private get on() {
+    const s = this.service.state.settings
+    return s.autoClaude && s.autoReply
+  }
+
+  setOn(on: boolean) {
+    // Switching it on must not send answers to messages from hours ago.
+    this.notBefore = Date.now() - STALE_MS
+    this.failed.clear()
+    this.lastProblem = ''
+    this.service.setAutoClaude(on)
+    if (on) void this.check()
+  }
+
+  setPath(path: string) {
+    this.service.setClaudePath(path.trim())
+    return this.check()
+  }
+
+  async check() {
+    this.status = await checkClaude(this.service.state.settings.claudePath)
+    this.hooks.changed()
+    return this.status
+  }
+
+  retry(id: string) {
+    this.failed.delete(id)
+    this.forced.add(id)
+    this.pump()
+    this.hooks.changed()
+  }
+
+  /** Waiting items that Claude will not pick up again without a retry. */
+  stuck(): string[] {
+    if (!this.on) return []
+    return this.service.waitingForClaude().filter((w) => w.id !== this.active && !this.wants(w)).map((w) => w.id)
+  }
+
+  close() {
+    this.service.off('change', this.pump)
+    this.abort?.abort()
+  }
+
+  private wants(w: Waiting) {
+    if (!w.incoming || this.failed.get(w.id) === w.incoming.id) return false
+    return this.forced.has(w.id) || (w.incoming.at ?? w.at) >= this.notBefore
+  }
+
+  private async next() {
+    if (!this.on) {
+      this.abort?.abort()
+      return
+    }
+    if (this.active) return
+    const item = this.service.waitingForClaude().find((w) => this.wants(w))
+    if (!item) return
+    this.active = item.id
+    this.hooks.changed()
+    try {
+      await this.handle(item.id, item.incoming!.id)
+    } finally {
+      this.active = null
+      this.abort = null
+      this.hooks.changed()
+    }
+    this.pump()
+  }
+
+  /** The item as it was when the run started, or null if someone answered or wrote since. */
+  private current(id: string, messageId: string) {
+    const item = this.service.waitingForClaude().find((w) => w.id === id)
+    return item?.incoming?.id === messageId ? item : null
+  }
+
+  private async handle(id: string, messageId: string) {
+    try {
+      const result = await this.ask(id, messageId)
+      // A newer message leaves the item in the queue, and the next round starts over with it.
+      if (!result || !this.on || !this.current(id, messageId)) return
+      this.forced.delete(id)
+      if (result.action === 'answer') await this.service.answer(id, result.text, 'claude')
+      else this.service.dismiss(id, 'claude', result.reason)
+      this.lastProblem = ''
+    } catch (e) {
+      const item = this.current(id, messageId)
+      if (!this.on || !item) return
+      // Remember this first: writing to the history fires "change", which would start it again.
+      this.failed.set(id, messageId)
+      this.forced.delete(id)
+      const text = (e as Error).message
+      if (e instanceof ClaudeError && e.state) this.status = { path: this.status?.path ?? null, state: e.state }
+      this.service.claudeFailed(item, text)
+      if (text !== this.lastProblem) this.hooks.problem(`Claude could not answer ${item.chatTitle}`, text)
+      this.lastProblem = text
+    }
+  }
+
+  private async ask(id: string, messageId: string): Promise<Answer | null> {
+    const hourAgo = Date.now() - 3_600_000
+    this.runs = this.runs.filter((t) => t > hourAgo)
+    if (this.runs.length >= MAX_CLAUDE_RUNS_PER_HOUR) throw new ClaudeError('Hourly limit for Claude reached.')
+
+    this.abort = new AbortController()
+    const { signal } = this.abort
+    const start = this.current(id, messageId)
+    if (!start) return null
+    const history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
+    const item = this.current(id, messageId)
+    if (!item || signal.aborted) return null
+    const question: Question = {
+      instructions: item.instructions ?? '',
+      history: history.map((m) => ({ from: m.outgoing ? 'me' : m.senderName, text: m.text, at: new Date(m.at).toISOString() })),
+      incoming: { from: item.incoming!.sender, text: item.incoming!.text },
+    }
+    this.runs.push(Date.now())
+    const result = await askClaude(this.service.state.settings.claudePath, question, { timeoutMs: this.timeoutMs, signal })
+    if (this.status?.state !== 'ready') void this.check()
+    return result
+  }
+}

@@ -1,0 +1,230 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AutoClaude, MAX_CLAUDE_RUNS_PER_HOUR } from '../src/core/auto-claude'
+import { checkClaude } from '../src/core/claude-cli'
+import { DemoMessenger } from '../src/core/demo'
+import { ChatService } from '../src/core/service'
+import { emptyState, upgradeState } from '../src/core/store'
+
+/**
+ * A real child process standing in for Claude Code. It logs how it was called, waits for the
+ * "go" file when one is expected, and prints what reply.json holds at that moment.
+ */
+const FAKE = `#!${process.execPath}
+const fs = require('fs'), dir = __dirname
+if (process.argv[2] === 'auth') { console.log(fs.readFileSync(dir + '/auth.json', 'utf8')); process.exit() }
+let input = ''
+process.stdin.on('data', (d) => (input += d)).on('end', () => {
+  fs.appendFileSync(dir + '/calls', JSON.stringify({ args: process.argv.slice(2), input: JSON.parse(input), files: fs.readdirSync('.'), pid: process.pid }) + '\\n')
+  const t = setInterval(() => {
+    if (fs.existsSync(dir + '/hold')) return
+    clearInterval(t)
+    process.stdout.write(fs.readFileSync(dir + '/reply.json', 'utf8'))
+  }, 5)
+})`
+
+let dir: string
+let tg: DemoMessenger
+let service: ChatService
+let auto: AutoClaude
+let problems: string[]
+
+const file = (name: string) => join(dir, name)
+const reply = (structured_output: unknown, over = {}) =>
+  writeFileSync(file('reply.json'), JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output, ...over }))
+const calls = (): any[] => {
+  try {
+    return readFileSync(file('calls'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  } catch {
+    return []
+  }
+}
+const hold = () => writeFileSync(file('hold'), '')
+const go = () => rmSync(file('hold'), { force: true })
+const until = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 10 })
+const quiet = () => new Promise((r) => setTimeout(r, 250))
+
+function start(timeoutMs = 5000) {
+  auto = new AutoClaude(service, { changed() {}, problem: (_, text) => problems.push(text) }, timeoutMs)
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'chatex-fake-'))
+  writeFileSync(file('claude'), FAKE)
+  chmodSync(file('claude'), 0o755)
+  writeFileSync(file('auth.json'), '{"loggedIn":true}')
+  reply({ action: 'answer', text: 'Sure!' })
+  problems = []
+  tg = new DemoMessenger()
+  service = new ChatService(emptyState(), () => {})
+  service.attach(tg)
+  service.state.settings.autoClaude = true
+  service.state.settings.claudePath = file('claude')
+  service.saveRule({ name: 'Smart', delaySeconds: 0, action: { type: 'claude', instructions: 'be kind' } }, 'you')
+})
+afterEach(() => {
+  auto.close()
+  service.detach()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+it('answers with only this chat, no tools and an empty folder', async () => {
+  start()
+  tg.receive('201', 'Dinner at 8?')
+  await until(() => expect(tg.sent).toMatchObject([{ chatId: '201', text: 'Sure!' }]))
+  const [call] = calls()
+  expect(call.input).toMatchObject({ instructions: 'be kind', incoming: { from: 'Olena Kovalenko', text: 'Dinner at 8?' } })
+  expect(JSON.stringify(call.input)).not.toContain('Marko')
+  expect(call.args[call.args.indexOf('--tools') + 1]).toBe('')
+  expect(call.args).toContain('--strict-mcp-config')
+  expect(call.args[call.args.indexOf('--setting-sources') + 1]).toBe('')
+  expect(call.files).toEqual([])
+  expect(service.state.waiting).toEqual([])
+})
+
+it('skips with a reason', async () => {
+  reply({ action: 'skip', reason: 'Needs your decision' })
+  start()
+  tg.receive('201', 'Can you lend me money?')
+  await until(() => expect(service.activity().at(-1)).toMatchObject({ kind: 'dismissed', summary: expect.stringContaining('Needs your decision') }))
+  expect(tg.sent).toEqual([])
+})
+
+it('makes a draft when approval is on', async () => {
+  service.setApproveClaude(true)
+  start()
+  tg.receive('201', 'x')
+  await until(() => expect(service.state.waiting).toMatchObject([{ kind: 'for_you', draft: 'Sure!' }]))
+  await quiet()
+  expect(tg.sent).toEqual([])
+  expect(calls()).toHaveLength(1)
+})
+
+it('stops a run that takes too long, and does not repeat it', async () => {
+  hold()
+  start(400)
+  tg.receive('201', 'x')
+  await until(() => expect(service.activity().at(-1)).toMatchObject({ kind: 'failed', summary: expect.stringContaining('did not finish') }))
+  await quiet()
+  const [{ pid }] = calls()
+  expect(() => process.kill(pid, 0)).toThrow()
+  expect(calls()).toHaveLength(1)
+  expect(problems).toHaveLength(1)
+  expect(auto.stuck()).toEqual([service.state.waiting[0].id])
+  go()
+  auto.retry(service.state.waiting[0].id)
+  await until(() => expect(tg.sent).toHaveLength(1))
+})
+
+it('recognises a missing sign-in, and tries again with the next message', async () => {
+  reply(undefined, { is_error: true, api_error: 'no_credential', result: 'Not logged in · Please run /login' })
+  start()
+  tg.receive('201', 'one')
+  await until(() => expect(auto.status?.state).toBe('signed_out'))
+  await quiet()
+  expect(calls()).toHaveLength(1)
+  expect(service.state.waiting).toHaveLength(1)
+  reply({ action: 'answer', text: 'Back' })
+  tg.receive('201', 'two')
+  await until(() => expect(tg.sent).toMatchObject([{ text: 'Back' }]))
+  expect(calls()[1].input.incoming.text).toBe('one\ntwo')
+})
+
+it.each([['empty', ' '], ['too long', 'a'.repeat(4097)]])('treats %s text as a failure', async (_, text) => {
+  reply({ action: 'answer', text })
+  start()
+  tg.receive('201', 'x')
+  await until(() => expect(service.activity().at(-1)?.kind).toBe('failed'))
+  expect(tg.sent).toEqual([])
+  expect(service.state.waiting).toHaveLength(1)
+})
+
+it('sends nothing when the user answers first', async () => {
+  hold()
+  start()
+  tg.receive('201', 'x')
+  await until(() => expect(calls()).toHaveLength(1))
+  tg.receive('201', 'I am here', { outgoing: true })
+  go()
+  await until(() => expect(auto.active).toBeNull())
+  expect(tg.sent).toEqual([])
+  expect(problems).toEqual([])
+})
+
+it('starts over when a new message arrives', async () => {
+  hold()
+  reply({ action: 'answer', text: 'late' })
+  start()
+  tg.receive('201', 'one')
+  await until(() => expect(calls()).toHaveLength(1))
+  tg.receive('201', 'two')
+  go()
+  await until(() => expect(tg.sent).toHaveLength(1))
+  expect(calls()).toHaveLength(2)
+  expect(calls()[1].input.incoming.text).toBe('one\ntwo')
+})
+
+it('works on one chat at a time', async () => {
+  hold()
+  start()
+  tg.receive('201', 'x')
+  tg.receive('202', 'y')
+  await until(() => expect(calls()).toHaveLength(1))
+  await quiet()
+  expect(calls()).toHaveLength(1)
+  go()
+  await until(() => expect(tg.sent).toHaveLength(2))
+})
+
+it('stops at once when switched off', async () => {
+  hold()
+  start()
+  tg.receive('201', 'x')
+  await until(() => expect(calls()).toHaveLength(1))
+  auto.setOn(false)
+  await until(() => expect(auto.active).toBeNull())
+  go()
+  await quiet()
+  expect(tg.sent).toEqual([])
+  expect(problems).toEqual([])
+})
+
+it('has an hourly limit', async () => {
+  start()
+  ;(auto as any).runs = Array(MAX_CLAUDE_RUNS_PER_HOUR - 1).fill(Date.now())
+  tg.receive('201', 'x')
+  await until(() => expect(tg.sent).toHaveLength(1))
+  tg.receive('202', 'y')
+  await until(() => expect(service.activity().at(-1)?.summary).toContain('Hourly limit'))
+  expect(tg.sent).toHaveLength(1)
+  expect(calls()).toHaveLength(1)
+})
+
+it('leaves old messages alone after a start, until something new arrives', async () => {
+  const at = Date.now() - 6 * 60_000
+  service.state.waiting = [{ id: 'old', at, kind: 'for_claude', chatId: '201', chatTitle: 'Olena', incoming: { id: '5', sender: 'Olena', text: 'old', at } }]
+  start()
+  await quiet()
+  expect(calls()).toEqual([])
+  tg.receive('201', 'hello?')
+  await until(() => expect(tg.sent).toHaveLength(1))
+})
+
+it('is off by default, also for a file from an older version', () => {
+  start()
+  const old: any = emptyState()
+  delete old.settings.autoClaude
+  delete old.settings.claudePath
+  old.settings.approveClaude = true
+  expect(upgradeState(old).settings).toMatchObject({ autoClaude: false, claudePath: '', approveClaude: true })
+})
+
+it('reports whether Claude Code is there and signed in', async () => {
+  start()
+  expect((await checkClaude(file('claude'))).state).toBe('ready')
+  writeFileSync(file('auth.json'), '{"loggedIn":false}')
+  expect((await checkClaude(file('claude'))).state).toBe('signed_out')
+  expect((await checkClaude(file('nope'))).state).toBe('missing')
+})

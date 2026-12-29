@@ -294,6 +294,30 @@ export class ChatService extends EventEmitter {
     this.changed()
   }
 
+  /** User only. */
+  setAutoClaude(on: boolean) {
+    this.state.settings.autoClaude = on
+    this.log({ kind: 'rule_change', by: 'you', summary: `You turned answers in the background ${on ? 'on' : 'off'}` })
+  }
+
+  /** User only: this decides which program runs. */
+  setClaudePath(path: string) {
+    this.state.settings.claudePath = path
+    this.changed()
+  }
+
+  /** A background answer did not work out. The message stays in the queue. */
+  claudeFailed(item: Waiting, reason: string) {
+    this.log({
+      kind: 'failed',
+      by: 'claude',
+      summary: `Claude could not answer ${item.chatTitle}: ${reason}`,
+      chatId: item.chatId,
+      chatTitle: item.chatTitle,
+      incoming: item.incoming?.text,
+    })
+  }
+
   /** User only, for the same reason. */
   setAccess(access: Access) {
     for (const c of access.chats) assertAllowed(c.id)
@@ -342,7 +366,7 @@ export class ChatService extends EventEmitter {
     // While a question is already waiting for Claude, fold follow-ups into it.
     const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId)
     if (rule.action.type === 'claude' && open?.incoming) {
-      open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000) }
+      open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000), at: m.at }
       this.changed()
       return
     }
@@ -374,7 +398,7 @@ export class ChatService extends EventEmitter {
           kind: 'for_claude' as const,
           chatId: m.chatId,
           chatTitle: m.chatTitle,
-          incoming: { id: m.id, sender: m.senderName, text: m.text },
+          incoming: { id: m.id, sender: m.senderName, text: m.text, at: m.at },
           instructions: rule.action.instructions,
           ruleName: rule.name,
         },
