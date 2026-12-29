@@ -65,6 +65,8 @@ export interface Rule {
   groups: boolean
   /** Also answer the user's own messages, in chats picked by name only. For the claude action. */
   ownMessages: boolean
+  /** In chats picked by name, let Claude read every message and decide which ones are for it. */
+  context: boolean
   /** Any of these words, case-insensitive. Empty means any message. */
   keywords: string[]
   /** Local time window, "HH:MM". May cross midnight. */
@@ -87,6 +89,9 @@ export interface Waiting {
   instructions?: string
   draft?: string
   ruleName?: string
+  ruleId?: string
+  /** Nobody clearly called the assistant. Claude decides if the message is for it. */
+  unclear?: boolean
 }
 
 export type ActivityKind =

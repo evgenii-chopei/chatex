@@ -29,6 +29,8 @@ Set a name in the Claude tab, for example "АІ Жендос". Answers that Clau
 
 A rule that lets Claude answer has the option "Answer my own messages too". With it, Claude answers everything you write in the chats that rule names, with no need to call it. Both of you write from the same account, so Chatex remembers what it sent and never answers that. A message that starts with the name and a colon also counts as Claude's.
 
+With "Understand from context when it's being asked", Claude reads every message in the chats the rule names and decides whether anyone is asking or calling it. If not, it stays silent. This works only with background answers. Messages that arrive close together are read in one go.
+
 ### Background answers
 
 Off by default. You need [Claude Code](https://code.claude.com/docs) on the same computer, signed in with `claude auth login`. Then turn on "Answer in the background" in the Claude tab.
@@ -36,7 +38,7 @@ Off by default. You need [Claude Code](https://code.claude.com/docs) on the same
 For each message in the queue, Chatex runs `claude -p` with the last 20 messages of that chat and the rule's instructions. Claude returns a reply or skips. Chatex sends the reply, or shows it as a draft if approval is on.
 
 - The run has no tools, no MCP servers and none of your Claude Code settings, so a message can't make it read or write other chats.
-- One run at a time, at most 30 an hour, 60 seconds each. Each run counts toward your Claude plan.
+- One run at a time, 60 seconds each, at most 30 answers and 120 runs an hour. Each run counts toward your Claude plan, also when Claude decides to stay silent.
 - If you answer first, nothing is sent. If a new message arrives meanwhile, Claude starts over with it.
 - A failed message stays in the queue with a "Let Claude try again" button. Messages older than 5 minutes when Chatex starts are left for you.
 

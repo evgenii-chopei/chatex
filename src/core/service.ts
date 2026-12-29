@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { signed, unsigned } from './name'
-import { PROTECTED_CHATS, fillTemplate, pickRule, quietRules } from './rules'
+import { PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
 import type { Access, Activity, Message, Messenger, Rule, State, Waiting } from './types'
 
 const MAX_ACTIVITY = 2000
@@ -14,6 +14,8 @@ const STALE_MS = 5 * 60_000
 /** How long a sent message is remembered, to recognise it when Telegram reports it back. */
 const ECHO_MS = 10 * 60_000
 const MAX_TEXT = 4096
+/** In a busy chat every message restarts the delay. This is the longest Claude is kept waiting. */
+const MAX_WAIT_MS = 30_000
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM')
 
@@ -24,6 +26,7 @@ export const ruleInput = z.object({
   people: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
   groups: z.boolean().default(false),
   ownMessages: z.boolean().default(false),
+  context: z.boolean().default(false),
   keywords: z.array(z.string().trim().min(1)).default([]),
   hours: z.object({ from: time, to: time }).nullable().default(null),
   delaySeconds: z.number().int().min(0).max(3600).default(20),
@@ -46,7 +49,7 @@ type Actor = 'claude' | 'you'
  */
 export class ChatService extends EventEmitter {
   private messenger: Messenger | null = null
-  private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean }>()
+  private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean; unclear: boolean; text: string; since: number }>()
   private sent: { chatId: string; text: string; id?: string; at: number }[] = []
   private lastReply = new Map<string, number>()
   private recentAuto: number[] = []
@@ -292,10 +295,14 @@ export class ChatService extends EventEmitter {
       id: existing?.id ?? randomUUID(),
       // A fixed text in reply to oneself makes no sense.
       ownMessages: parsed.ownMessages && parsed.action.type === 'claude',
+      context: parsed.context && parsed.action.type === 'claude',
       cooldownMinutes: parsed.cooldownMinutes ?? (parsed.action.type === 'claude' ? 0 : 60),
     }
     if (rule.ownMessages && !rule.people.length) {
       throw new Error('To answer your own messages, choose the chats this rule is for. Otherwise it would answer everywhere you write.')
+    }
+    if (rule.context && !rule.people.length) {
+      throw new Error('To let Claude decide from context, choose the chats this rule is for. Otherwise it would read every group.')
     }
     // A rule from Claude must not become a way around approval, or a way to write to chats
     // it has no access to. The user looks at it and switches it on.
@@ -356,6 +363,14 @@ export class ChatService extends EventEmitter {
   /** User only: this decides which program runs. */
   setClaudePath(path: string) {
     this.state.settings.claudePath = path
+    this.changed()
+  }
+
+  /** Claude read along and the message was not for it. That is no news, so it stays out of the history. */
+  notForClaude(id: string, reason: string) {
+    const item = this.take(id)
+    this.drop(id)
+    if (item.ruleId) this.quiet.set(item.ruleId, { at: item.incoming?.at ?? item.at, chatTitle: item.chatTitle, reason })
     this.changed()
   }
 
@@ -424,24 +439,38 @@ export class ChatService extends EventEmitter {
     if (!rule) return
 
     const key = `${rule.id}:${m.chatId}`
+    const unclear = isUnclear(rule, m, name)
+    // Only a background run can read along. A Claude chat would drown in small talk.
+    if (unclear && !this.state.settings.autoClaude) return this.noteQuiet(rule, m, 'background answers are off')
     // While a question is already waiting for Claude, fold follow-ups into it.
     const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId)
     if (rule.action.type === 'claude' && open?.incoming) {
       open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000), at: m.at, own: open.incoming.own && m.outgoing }
+      open.unclear = open.unclear && unclear
       this.changed()
       return
     }
     if (this.inCooldown(rule, key)) return this.noteQuiet(rule, m, `it already answered this chat in the last ${rule.cooldownMinutes} minutes`)
     this.noteQuiet(rule, m, null)
-    clearTimeout(this.pending.get(key)?.timer)
+    const before = this.pending.get(key)
+    clearTimeout(before?.timer)
+    // Small talk right after a question must not push the question out.
+    const text = before && rule.action.type === 'claude' ? `${before.text}\n${m.text}`.slice(-4000) : m.text
+    const next = {
+      text,
+      own: m.outgoing && (before?.own ?? true),
+      unclear: unclear && (before?.unclear ?? true),
+      since: before?.since ?? Date.now(),
+    }
+    const delay = Math.min(rule.delaySeconds * 1000, Math.max(0, next.since + Math.max(MAX_WAIT_MS, rule.delaySeconds * 1000) - Date.now()))
     this.pending.set(
       key,
       {
-        own: m.outgoing,
+        ...next,
         timer: setTimeout(() => {
           this.pending.delete(key)
-          void this.run(rule, m, key)
-        }, rule.delaySeconds * 1000),
+          void this.run(rule, { ...m, text, outgoing: next.own }, key, next.unclear)
+        }, delay),
       },
     )
   }
@@ -451,7 +480,7 @@ export class ChatService extends EventEmitter {
     return last !== undefined && Date.now() - last < rule.cooldownMinutes * 60_000
   }
 
-  private async run(rule: Rule, m: Message, key: string) {
+  private async run(rule: Rule, m: Message, key: string, unclear = false) {
     if (rule.action.type === 'claude') {
       if (!this.claudeMay(m.chatId)) return // access was taken away during the delay
       this.lastReply.set(key, Date.now())
@@ -466,8 +495,11 @@ export class ChatService extends EventEmitter {
           incoming: { id: m.id, sender: m.senderName, text: m.text, at: m.at, own: m.outgoing },
           instructions: rule.action.instructions,
           ruleName: rule.name,
+          ruleId: rule.id,
+          unclear,
         },
       ].slice(-MAX_WAITING)
+      if (unclear) return this.changed()
       this.log({
         kind: 'queued',
         by: 'rule',

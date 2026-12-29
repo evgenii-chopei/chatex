@@ -304,6 +304,35 @@ describe('calling the assistant by name', () => {
     expect(service.waitingForClaude()).toHaveLength(1)
   })
 
+  it('reads along only in chosen groups, and only with background answers on', async () => {
+    expect(() => ask({ people: [], ownMessages: false, context: true })).toThrow('choose the chats')
+    const rule = ask({ context: true })
+    tg.receive('-301', 'chatter')
+    await settle()
+    expect(service.waitingForClaude()).toEqual([])
+    expect(service.quiet.get(rule.id)?.reason).toContain('background answers')
+    service.setAutoClaude(true)
+    tg.receive('-301', 'chatter')
+    await settle()
+    expect(service.waitingForClaude()).toMatchObject([{ unclear: true }])
+  })
+
+  it('keeps a question when small talk follows, and does not wait forever in a busy chat', async () => {
+    service.setAutoClaude(true)
+    ask({ context: true, delaySeconds: 10 })
+    tg.receive('-301', 'Жендос, як далеко?')
+    await settle(1_000)
+    tg.receive('-301', 'ha ha')
+    await settle()
+    expect(service.waitingForClaude()).toMatchObject([{ unclear: false, incoming: { text: 'Жендос, як далеко?\nha ha' } }])
+    service.dismiss(service.waitingForClaude()[0].id, 'you')
+    for (let i = 0; i < 7; i++) {
+      tg.receive('-301', `line ${i}`)
+      await settle(5_000)
+    }
+    expect(service.waitingForClaude()).toHaveLength(1)
+  })
+
   it('still takes an own message as the answer in other chats', async () => {
     ask()
     ask({ people: [], ownMessages: false })

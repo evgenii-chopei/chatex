@@ -29,11 +29,18 @@ function covers(rule: Rule, m: Message): boolean {
   return !rule.people.length || rule.people.some((p) => p.id === m.senderId || p.id === m.chatId)
 }
 
+/** True when only the conversation can tell if the message is meant for the assistant. */
+export function isUnclear(rule: Rule, m: Message, name = ''): boolean {
+  if (!rule.context || !rule.people.some((p) => p.id === m.chatId)) return false
+  if (m.mentioned || callsName(m.text, name)) return false
+  return m.outgoing || m.chatKind === 'group'
+}
+
 /** Why a rule stays quiet: a reason to show the user, or null when it applies. */
 export function whyQuiet(rule: Rule, m: Message, now: Date, name = ''): string | null {
   if (m.outgoing && !rule.ownMessages) return 'you sent it yourself, and this rule does not answer your own messages'
   if (m.senderIsBot) return 'it came from a bot'
-  if (m.chatKind === 'group' && !m.outgoing && !m.mentioned && !callsName(m.text, name)) {
+  if (m.chatKind === 'group' && !m.outgoing && !m.mentioned && !callsName(m.text, name) && !isUnclear(rule, m, name)) {
     return `nobody mentioned you or replied to you${name ? `, or called ${name}` : ''}`
   }
   if (rule.keywords.length) {

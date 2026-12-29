@@ -109,16 +109,16 @@ export function demoState(): State {
     settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', autoClaude: false, claudePath: '' },
     rules: [
       {
-        id: 'r1', name: 'Olena, any time', enabled: true, people: [{ id: '201', name: 'Olena Kovalenko' }], groups: false, ownMessages: false,
+        id: 'r1', name: 'Olena, any time', enabled: true, people: [{ id: '201', name: 'Olena Kovalenko' }], groups: false, ownMessages: false, context: false,
         keywords: [], hours: null, delaySeconds: 30, cooldownMinutes: 0,
         action: { type: 'claude', instructions: 'Warm and short. Check what we agreed earlier in the chat. Never promise a time I have not confirmed.' },
       },
       {
-        id: 'r2', name: 'Asleep', enabled: true, people: [], groups: false, ownMessages: false, keywords: [], hours: { from: '23:00', to: '07:30' },
+        id: 'r2', name: 'Asleep', enabled: true, people: [], groups: false, ownMessages: false, context: false, keywords: [], hours: { from: '23:00', to: '07:30' },
         delaySeconds: 20, cooldownMinutes: 480, action: { type: 'text', text: 'Hi {first_name}, I’m asleep right now. I’ll write back in the morning.' },
       },
       {
-        id: 'r3', name: 'Invoices', enabled: false, people: [], groups: false, ownMessages: false, keywords: ['invoice', 'рахунок'], hours: null,
+        id: 'r3', name: 'Invoices', enabled: false, people: [], groups: false, ownMessages: false, context: false, keywords: ['invoice', 'рахунок'], hours: null,
         delaySeconds: 20, cooldownMinutes: 60, action: { type: 'text', text: 'Got it, thank you. I’ll take care of it this week.' },
       },
     ],

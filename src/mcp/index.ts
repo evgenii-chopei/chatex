@@ -91,6 +91,7 @@ tool('save_rule', 'Add or change a rule', 'Without an id, adds an auto-reply rul
   people: z.array(z.object({ id, name: z.string() })).optional().describe('Certain people or groups. Empty means everyone.'),
   groups: z.boolean().optional().describe('Also answer in groups that are not listed in people, only when the user is mentioned or replied to. Groups listed in people always count, with the same mention condition.'),
   ownMessages: z.boolean().optional().describe("Also answer every message the user writes in the chats listed in people. Needs people and the claude action."),
+  context: z.boolean().optional().describe('In the chats listed in people, let Claude read every message and decide from context whether it is being asked. Needs people, the claude action and answersInBackground.'),
   keywords: z.array(z.string()).optional().describe('Only messages with any of these words. Empty means all.'),
   hours: z.object({ from: z.string(), to: z.string() }).nullable().optional().describe('Local time window as HH:MM. May cross midnight. Null means always.'),
   delaySeconds: z.number().int().min(0).max(3600).optional().describe('Wait before replying. Cancelled if the user answers first.'),

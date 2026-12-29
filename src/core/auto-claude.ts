@@ -3,7 +3,9 @@ import { unsigned } from './name'
 import type { ChatService } from './service'
 import type { Waiting } from './types'
 
-export const MAX_CLAUDE_RUNS_PER_HOUR = 30
+export const MAX_CLAUDE_ANSWERS_PER_HOUR = 30
+/** Reading along in a group takes many short runs that end without an answer. */
+export const MAX_CLAUDE_RUNS_PER_HOUR = 120
 const STALE_MS = 5 * 60_000
 const HISTORY = 20
 
@@ -19,6 +21,7 @@ export class AutoClaude {
   private failed = new Map<string, string>()
   private forced = new Set<string>()
   private runs: number[] = []
+  private answers: number[] = []
   private notBefore = Date.now() - STALE_MS
   private abort: AbortController | null = null
   private lastProblem = ''
@@ -114,7 +117,12 @@ export class AutoClaude {
       // A newer message leaves the item in the queue, and the next round starts over with it.
       if (!result || !this.on || !this.current(id, messageId)) return
       this.forced.delete(id)
-      if (result.action === 'answer') await this.service.answer(id, result.text, 'claude')
+      if (result.action === 'answer') {
+        this.answers.push(Date.now())
+        await this.service.answer(id, result.text, 'claude')
+      } else if (result.action === 'ignore' && this.current(id, messageId)?.unclear) {
+        this.service.notForClaude(id, 'Claude saw that it was not meant for it')
+      } else if (result.action === 'ignore') this.service.dismiss(id, 'claude', 'No answer needed')
       else this.service.dismiss(id, 'claude', result.reason)
       this.lastProblem = ''
     } catch (e) {
@@ -134,7 +142,13 @@ export class AutoClaude {
   private async ask(id: string, messageId: string): Promise<Answer | null> {
     const hourAgo = Date.now() - 3_600_000
     this.runs = this.runs.filter((t) => t > hourAgo)
-    if (this.runs.length >= MAX_CLAUDE_RUNS_PER_HOUR) throw new ClaudeError('Hourly limit for Claude reached.')
+    this.answers = this.answers.filter((t) => t > hourAgo)
+    if (this.runs.length >= MAX_CLAUDE_RUNS_PER_HOUR || this.answers.length >= MAX_CLAUDE_ANSWERS_PER_HOUR) {
+      const limit = 'Hourly limit for Claude reached.'
+      if (!this.current(id, messageId)?.unclear) throw new ClaudeError(limit)
+      this.service.notForClaude(id, 'the hourly limit for Claude was reached')
+      return null
+    }
 
     this.abort = new AbortController()
     const { signal } = this.abort
@@ -154,6 +168,7 @@ export class AutoClaude {
         return mine === null ? { by: 'user', text: m.text, at } : { by: 'assistant', text: mine, at }
       }),
       incoming: { ...(item.incoming!.own ? { by: 'user' } : { by: 'other', name: item.incoming!.sender }), text: item.incoming!.text },
+      addressed: item.unclear ? 'unclear' : 'yes',
     }
     this.runs.push(Date.now())
     const result = await askClaude(this.service.state.settings.claudePath, question, { timeoutMs: this.timeoutMs, signal })

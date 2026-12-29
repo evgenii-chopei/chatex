@@ -1,8 +1,8 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { AutoClaude, MAX_CLAUDE_RUNS_PER_HOUR } from '../src/core/auto-claude'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AutoClaude, MAX_CLAUDE_ANSWERS_PER_HOUR, MAX_CLAUDE_RUNS_PER_HOUR } from '../src/core/auto-claude'
 import { checkClaude } from '../src/core/claude-cli'
 import { DemoMessenger } from '../src/core/demo'
 import { ChatService } from '../src/core/service'
@@ -99,6 +99,51 @@ it('answers the user in a group as a named assistant, and tells its own messages
   expect(input).toMatchObject({ assistant: 'АІ Жендос', incoming: { by: 'user' } })
   expect(input.history.map((m: any) => m.by)).toEqual(['other', 'user', 'assistant', 'user'])
   expect(input.history[2].text).toBe('Жендос тут')
+})
+
+describe('deciding from context', () => {
+  const group = { id: '-301', name: 'Weekend hike' }
+  beforeEach(() => {
+    service.setAssistantName('АІ Жендос')
+    service.saveRule({ id: service.state.rules[0].id, people: [group], ownMessages: true, context: true }, 'you')
+  })
+
+  it('reads along silently, and leaves no trace in the queue or history', async () => {
+    reply({ action: 'ignore' })
+    start()
+    const before = service.activity().length
+    tg.receive('-301', 'Marko, take the tent', { sender: 'Sofia Melnyk', senderId: '203' })
+    await until(() => expect(service.quiet.size).toBe(1))
+    tg.receive('-301', 'ok, I will', { outgoing: true })
+    await until(() => expect(calls()).toHaveLength(2))
+    await until(() => expect(service.state.waiting).toEqual([]))
+    expect(calls().map((c) => c.input.addressed)).toEqual(['unclear', 'unclear'])
+    expect(tg.sent).toEqual([])
+    expect(service.activity()).toHaveLength(before)
+  })
+
+  it('answers when Claude finds it was asked', async () => {
+    start()
+    tg.receive('-301', 'and how far is it?')
+    await until(() => expect(tg.sent).toMatchObject([{ chatId: '-301', text: 'АІ Жендос: Sure!' }]))
+    await quiet()
+    expect(calls()).toHaveLength(1)
+  })
+
+  it('says so when it was called by name', async () => {
+    start()
+    tg.receive('-301', 'Жендосе, як далеко?')
+    await until(() => expect(calls()[0]?.input.addressed).toBe('yes'))
+  })
+
+  it('goes quiet at the hourly limit without an alarm', async () => {
+    start()
+    ;(auto as any).runs = Array(MAX_CLAUDE_RUNS_PER_HOUR).fill(Date.now())
+    tg.receive('-301', 'chatter')
+    await until(() => expect([...service.quiet.values()][0]?.reason).toContain('hourly limit'))
+    expect(service.state.waiting).toEqual([])
+    expect(problems).toEqual([])
+  })
 })
 
 it('skips with a reason', async () => {
@@ -210,7 +255,7 @@ it('stops at once when switched off', async () => {
 
 it('has an hourly limit', async () => {
   start()
-  ;(auto as any).runs = Array(MAX_CLAUDE_RUNS_PER_HOUR - 1).fill(Date.now())
+  ;(auto as any).answers = Array(MAX_CLAUDE_ANSWERS_PER_HOUR - 1).fill(Date.now())
   tg.receive('201', 'x')
   await until(() => expect(tg.sent).toHaveLength(1))
   tg.receive('202', 'y')

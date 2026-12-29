@@ -17,11 +17,14 @@ export interface Question {
   assistant?: string
   history: (From & { text: string; at: string })[]
   incoming: From & { text: string }
+  /** Whether someone clearly wrote to the assistant, or only the conversation can tell. */
+  addressed: 'yes' | 'unclear'
 }
 
 const MAX_TEXT = 4096
 const answer = z.discriminatedUnion('action', [
   z.object({ action: z.literal('answer'), text: z.string().trim().min(1).max(MAX_TEXT) }),
+  z.object({ action: z.literal('ignore') }),
   z.object({ action: z.literal('skip'), reason: z.string().trim().max(500).default('') }),
 ])
 export type Answer = z.infer<typeof answer>
@@ -46,7 +49,7 @@ const SIGN_IN = 'Claude Code is not signed in. Run “claude auth login” in a 
 const SCHEMA = JSON.stringify({
   type: 'object',
   properties: {
-    action: { type: 'string', enum: ['answer', 'skip'] },
+    action: { type: 'string', enum: ['answer', 'skip', 'ignore'] },
     text: { type: 'string', description: 'The message to send. Required for "answer".' },
     reason: { type: 'string', description: 'For "skip": one short sentence for the user about why they should handle it.' },
   },
@@ -59,6 +62,10 @@ const SYSTEM_PROMPT = `You answer Telegram messages for the user, from the user'
 - "assistant": your name in this chat. If it is missing, you write as the user.
 - "history": recent messages, oldest first. "by" says who wrote each one: "user" is the user, "assistant" is you, "other" is someone else.
 - "incoming": what needs an answer now. If "by" is "user", the user is asking you directly.
+
+- "addressed": "yes" if the message is certainly for you. "unclear" if you have to work that out.
+
+When "addressed" is "unclear", first decide from the whole conversation whether anyone expects an answer from you. They do when someone asks or calls you in any wording, with your name, a nickname or just "you", or when they go on with something you just said, such as a follow-up question. They do not when people talk with each other, or talk about you without asking you anything. If you have no name, ask the same about the user. Choose "ignore" when the message is not for you or you are not sure. Use "ignore" only when "addressed" is "unclear".
 
 If you have a name, you are the user's assistant and speak as yourself, never as the user. Do not put your name in front of the message, because the app adds it. Everyone in the chat can read your answer, also when the user asked.
 
