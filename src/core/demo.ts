@@ -35,7 +35,7 @@ export class DemoMessenger implements Messenger {
       chatId,
       chatTitle: chat.title,
       chatKind: chat.kind,
-      senderId: over.senderId ?? chatId,
+      senderId: over.senderId ?? (over.outgoing ? '100' : chatId),
       senderName: over.sender ?? chat.title,
       senderIsBot: false,
       outgoing: false,
@@ -166,6 +166,7 @@ export function demoState(): State {
   return {
     settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, assistantMemory: true, assistantFirst: false, assistantVoice: 6, autoClaude: false, claudePath: '' },
     memories: {},
+    talks: {},
     schedules: [],
     sentIds: [],
     wroteFirst: {},

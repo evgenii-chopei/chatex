@@ -38,6 +38,9 @@ export function isUnclear(rule: Rule, m: Message, name = ''): boolean {
   return !m.mentioned && !callsName(m.text, name)
 }
 
+/** The user writes to someone else in private. In Saved Messages the user is alone, and there the two ids are the same. */
+export const isPrivate = (m: Message) => m.chatKind === 'person' && m.senderId !== m.chatId
+
 /** Why a rule stays quiet: a reason to show the user, or null when it applies. */
 export function whyQuiet(rule: Rule, m: Message, now: Date, name = ''): string | null {
   if (m.outgoing && !rule.ownMessages) return 'you sent it yourself, and this rule does not answer your own messages'

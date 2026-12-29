@@ -494,7 +494,7 @@ function assistantPage(): Child[] {
     rule && snap.state.mood && h('p', { className: 'meta' }, `Mood right now: ${snap.state.mood.name}.`),
     quiet && h('p', { className: 'meta' }, `Silent after the last message in ${quiet.chatTitle} (${clock(quiet.at)}), because ${quiet.reason}.`),
     h('form', { className: 'editor-form', 'data-keep': true, oninput: () => (dirty = true), onsubmit: save },
-      h('label', {}, 'Name', name, h('small', {}, 'Its messages start with this name, because they come from your account.')),
+      h('label', {}, 'Name', name, h('small', {}, 'Its messages start with this name, because they come from your account. You can turn that off for each chat below.')),
       h('div', { className: 'field' }, h('strong', {}, 'Chats'), picker.el),
       h('label', {}, 'Character', character, h('small', {}, 'Optional. It already picks up your manner from the chat.')),
       h('div', {},
@@ -516,7 +516,8 @@ function assistantPage(): Child[] {
           if (sound) void new Audio(sound).play()
         } }, 'Listen')),
       h('div', { className: 'row' }, h('button', { className: 'primary' }, 'Save'))),
-    ...(settings.assistantMemory ? memories(rule?.people ?? []) : []),
+    writeCard(who),
+    ...chatCards(rule?.people ?? [], who),
     voiceCard(),
     ...plans(),
     h('small', {}, 'Claude reads every new message in these chats, which uses your Claude plan. At most 30 answers an hour.'),
@@ -550,22 +551,66 @@ function voiceCard(): HTMLElement {
 const drafts = new Map<string, string>()
 const opened = new Set<string>()
 
-function memories(chats: { id: string; name: string }[]): Child[] {
+/** What is being typed in "Write to someone". It survives a redraw too. */
+const letter: { chat: Picked[]; about: string; named: boolean } = { chat: [], about: '', named: true }
+
+/** Saving the form above would undo what these cards change, and the other way round. */
+const formSaved = () => {
+  if (dirty) toast('Save your changes in the form above first.')
+  return !dirty
+}
+
+function writeCard(who: string): HTMLElement {
+  const picker = chatPicker(letter.chat, { kinds: ['person', 'group'], empty: 'Nobody chosen yet.', onChange: (p) => {
+    letter.chat = p.slice(-1) // one at a time
+    if (p.length > 1) { (document.activeElement as HTMLElement | null)?.blur(); draw() }
+  } })
+  const about = h('textarea', { rows: 3, maxLength: 2000, value: letter.about, placeholder: 'Ask how the move went, and invite her for Saturday.', oninput: () => (letter.about = about.value) }) as HTMLTextAreaElement
+  return h('article', { className: 'card', 'data-keep': true },
+    h('strong', {}, 'Write to someone'),
+    h('p', {}, `${who} writes first and goes on talking with them. What you write to them yourself stays between you two.`),
+    picker.el,
+    h('label', {}, 'What about', about, h('small', {}, 'Optional.')),
+    h('label', { className: 'inline' }, h('input', { type: 'checkbox', checked: letter.named, onchange: (e: Event) => (letter.named = (e.target as HTMLInputElement).checked) }), `Start messages with “${who}:”`),
+    h('small', {}, 'Without the name, messages look like you wrote them. It still says that it is an AI when someone sincerely asks.'),
+    h('div', { className: 'row' }, h('button', { className: 'primary', onclick: async (e: Event) => {
+      const [chat] = letter.chat
+      if (!chat) return toast('Choose someone first.')
+      if (!formSaved()) return
+      const button = e.target as HTMLButtonElement
+      button.disabled = true
+      const ok = await call('startTalk', chat, { about: letter.about, noName: !letter.named })
+      button.disabled = false
+      if (!ok) return
+      Object.assign(letter, { chat: [], about: '', named: true })
+      button.blur()
+      toast(snap.state.settings.approveClaude ? 'It writes a draft now. You find it in Activity.' : `It is writing to ${chat.name} now.`)
+      void refresh()
+    } }, 'Write now')))
+}
+
+function chatCards(chats: { id: string; name: string }[], who: string): Child[] {
   if (!chats.length) return []
   const { chatId, done, total, error } = snap.memory
+  const remembers = snap.state.settings.assistantMemory
   return [
-    h('h2', {}, 'What it remembers'),
-    error && h('p', { className: 'note' }, `Reading stopped: ${error}`),
+    h('h2', {}, 'In each chat'),
+    remembers && error && h('p', { className: 'note' }, `Reading stopped: ${error}`),
     ...chats.map(({ id, name }) => {
       const notes = snap.state.memories[id]?.notes ?? ''
-      const text = h('textarea', { rows: 14, value: drafts.get(id) ?? notes, 'aria-label': `Notes about ${name}`, oninput: () => drafts.set(id, text.value) }) as HTMLTextAreaElement
-      const state = chatId === id ? `Reading, ${done} of ${total} messages…` : notes ? `${notes.length} characters` : 'Nothing yet'
+      const talk = snap.state.talks[id] ?? {}
+      const about = h('textarea', { rows: 2, maxLength: 2000, value: talk.about ?? '', placeholder: 'Anything', onchange: () => call('setTalk', id, { about: about.value }) }) as HTMLTextAreaElement
+      const text = h('textarea', { rows: 14, value: drafts.get(id) ?? notes, oninput: () => drafts.set(id, text.value) }) as HTMLTextAreaElement
+      const state = [talk.noName && 'no name in front', remembers && (chatId === id ? `reading, ${done} of ${total} messages…` : notes ? `${notes.length} characters of notes` : 'no notes yet')].filter(Boolean).join(', ')
       return h('details', { className: 'card', open: opened.has(id), 'data-keep': true, ontoggle: (e: Event) => ((e.target as HTMLDetailsElement).open ? opened.add(id) : opened.delete(id)) },
         h('summary', {}, h('strong', {}, name), ' ', h('small', {}, state)),
-        text,
+        h('label', { className: 'setting' }, h('span', {}, `Start messages with “${who}:”`), toggle(`Start messages with the name in ${name}`, !talk.noName, (on) => { (document.activeElement as HTMLElement | null)?.blur(); void call('setTalk', id, { noName: !on }) })),
+        h('label', {}, 'What to talk about', about),
+        remembers && h('label', {}, 'What it remembers', text),
         h('div', { className: 'row' },
-          h('button', { onclick: async () => { if (await call('editMemory', id, text.value)) { drafts.delete(id); toast('Saved'); void refresh() } } }, 'Save'),
-          h('button', { onclick: () => confirmButton(`Delete everything it noted about ${name}? Messages stay in Telegram.`, 'Delete', () => { drafts.delete(id); return call('forgetMemory', id) }) }, 'Forget')))
+          remembers && h('button', { onclick: async () => { if (await call('editMemory', id, text.value)) { drafts.delete(id); toast('Saved'); void refresh() } } }, 'Save notes'),
+          remembers && h('button', { onclick: () => confirmButton(`Delete everything it noted about ${name}? Messages stay in Telegram.`, 'Delete', () => { drafts.delete(id); return call('forgetMemory', id) }) }, 'Forget'),
+          h('button', { onclick: () => formSaved() && call('stopTalk', id) }, 'Stop talking here')))
     }),
   ]
 }

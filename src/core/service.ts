@@ -4,9 +4,9 @@ import { changedMood, nextMood, type MoodName } from './mood'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { callsName, signed, unsigned } from './name'
-import { ASSISTANT, PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
+import { ASSISTANT, PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules, isPrivate } from './rules'
 import { nextTime, stillWorthIt, type Repeat } from './schedule'
-import type { Access, Activity, Message, Messenger, Outgoing, Part, Rule, Schedule, State, Waiting, ChatMemory, ReadOptions } from './types'
+import type { Access, Activity, Message, Messenger, Outgoing, Part, Rule, Schedule, State, Waiting, ChatMemory, ReadOptions, Talk } from './types'
 
 const MAX_ACTIVITY = 2000
 const MAX_WAITING = 200
@@ -19,7 +19,7 @@ const ECHO_MS = 10 * 60_000
 const MAX_TEXT = 4096
 /** As many as Claude sees in the history. */
 const MAX_PARTS = 20
-const MAX_SENT_IDS = 1000
+const MAX_SENT_IDS = 5000
 const MAX_SCHEDULES = 30
 export const SAVED = 'Saved Messages'
 /** The assistant does not start conversations at night or in chats that have gone quiet for good. */
@@ -101,6 +101,11 @@ export class ChatService extends EventEmitter {
 
   get connected() {
     return this.messenger !== null
+  }
+
+  /** The name in front of the assistant's messages in this chat, or nothing if the user hid it there. */
+  nameIn(chatId: string) {
+    return this.state.talks[chatId]?.noName ? '' : this.state.settings.assistantName
   }
 
   // ---- chats ----
@@ -294,7 +299,7 @@ export class ChatService extends EventEmitter {
 
   async claudeMedia(item: Waiting, media: Outgoing, caption?: string) {
     this.assertAssistant(item)
-    const name = this.state.settings.assistantName
+    const name = this.nameIn(item.chatId)
     const withCaption = media.type === 'voice' || media.type === 'file'
     const opts = {
       ...(replyTo(item) ? { replyToId: replyTo(item) } : {}),
@@ -310,7 +315,7 @@ export class ChatService extends EventEmitter {
     this.assertAsked(item)
     this.assertFromHere(target)
     const mine = this.isMine(target)
-    await this.chat.edit(item.chatId, target.id, mine ? signed(text, this.state.settings.assistantName) : text)
+    await this.chat.edit(item.chatId, target.id, mine ? signed(text, this.nameIn(item.chatId)) : text)
     this.did(item, 'edited a message', `${target.text}\n→ ${text}`)
   }
 
@@ -499,7 +504,7 @@ export class ChatService extends EventEmitter {
   async answer(id: string, text: string, by: Actor) {
     const item = this.take(id)
     if (by === 'claude') {
-      text = signed(text, this.state.settings.assistantName)
+      text = signed(unsigned(text, this.state.settings.assistantName) ?? text, this.nameIn(item.chatId))
       if (text.length > MAX_TEXT) throw new Error('The answer is too long for one Telegram message.')
       this.assertClaudeMay(item.chatId)
       if (item.kind === 'for_you') throw new Error('This draft is waiting for the user, not for Claude.')
@@ -575,6 +580,47 @@ export class ChatService extends EventEmitter {
   /** Claude does not learn about rules that name a chat it may not see. */
   claudeRules(): Rule[] {
     return this.state.rules.filter((r) => r.id !== ASSISTANT && r.people.every((p) => this.claudeMay(p.id)))
+  }
+
+  /** User only. The assistant writes to someone first, and goes on talking with them. */
+  startTalk(chat: Rule['people'][number], input: { about: string; noName: boolean }) {
+    const { settings } = this.state
+    const chats = this.assistantChats()
+    if (!chats.some((c) => c.id === chat.id)) {
+      const rule = this.state.rules.find((r) => r.id === ASSISTANT)
+      this.saveAssistant({
+        name: settings.assistantName,
+        chats: [...chats, { id: chat.id, name: chat.name }],
+        character: rule?.action.type === 'claude' ? rule.action.instructions : '',
+        web: settings.assistantWeb,
+        first: settings.assistantFirst,
+      })
+    }
+    this.assertClaudeMay(chat.id)
+    this.setTalk(chat.id, input)
+    // A second press must not send a second message.
+    this.state.waiting = this.state.waiting.filter((w) => !(w.chatId === chat.id && w.kind === 'for_claude' && w.task))
+    this.queueTask(chat.id, chat.name, input.about.trim() || 'Write to them first and start a conversation that fits them.', `talk:${Date.now()}`)
+  }
+
+  /** User only. */
+  setTalk(chatId: string, change: Talk) {
+    const talk = { ...this.state.talks[chatId], ...change }
+    this.state.talks[chatId] = { about: (talk.about ?? '').trim().slice(0, 2000), noName: Boolean(talk.noName) }
+    this.changed()
+  }
+
+  /** User only. The assistant leaves this chat, also in the middle of an answer. */
+  stopTalk(chatId: string) {
+    this.state.rules = this.state.rules.flatMap((r) => {
+      if (r.id !== ASSISTANT) return [r]
+      const people = r.people.filter((p) => p.id !== chatId)
+      return people.length ? [{ ...r, people }] : []
+    })
+    delete this.state.talks[chatId]
+    this.cancelPending((ruleId, chat) => ruleId === ASSISTANT && chat === chatId)
+    this.state.waiting = this.state.waiting.filter((w) => !(w.chatId === chatId && w.ruleId === ASSISTANT))
+    this.changed()
   }
 
   /** User only. One place for everything about talking with Claude: its name, its chats, its character. */
@@ -769,13 +815,16 @@ export class ChatService extends EventEmitter {
     // Never hand Claude a chat it may not see. A fixed reply can still answer there.
     const usable = active.filter((r) => r.action.type === 'text' || this.claudeMay(m.chatId))
     const fresh = this.now().getTime() - m.at <= STALE_MS
-    const rule = fresh ? pickRule(usable, m, this.now(), name) : undefined
+    const answersMe = m.replyToId !== undefined && this.isMine({ chatId: m.chatId, id: m.replyToId })
+    // What the user writes to a person is for that person, unless they call the assistant.
+    const personal = m.outgoing && (isPrivate(m) || this.state.talks[m.chatId]?.noName) && m.senderId !== m.chatId && !answersMe && !callsName(m.text, name)
+    const picked = fresh ? pickRule(usable, m, this.now(), name) : undefined
+    const rule = picked?.id === ASSISTANT && personal ? undefined : picked
     // An own message that a rule answers is a question. Any other one means the user answered.
     if (m.outgoing && !rule) this.settle(m.chatId, true)
     if (!rule) return
 
     const key = `${rule.id}:${m.chatId}`
-    const answersMe = m.replyToId !== undefined && this.isMine({ chatId: m.chatId, id: m.replyToId })
     // Telegram also counts an answer to the user's own message as a mention, and that one is not for the assistant.
     const unclear = !answersMe && (isUnclear(rule, m, name) || (rule.id === ASSISTANT && !callsName(m.text, name)))
     // Only a background run can read along. A Claude chat would drown in small talk.

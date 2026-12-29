@@ -143,6 +143,12 @@ async function main() {
       return `data:audio/ogg;base64,${Buffer.from(data).toString('base64')}`
     },
     deleteSchedule: (id: string) => service.deleteSchedule(id),
+    startTalk: (chat: any, input: any) => {
+      service.startTalk(chat, input)
+      if (!service.state.settings.autoClaude) auto.setOn(true)
+    },
+    setTalk: (chatId: string, change: any) => service.setTalk(chatId, change),
+    stopTalk: (chatId: string) => service.stopTalk(chatId),
     editMemory: (chatId: string, notes: string) => service.editMemory(chatId, notes),
     forgetMemory: (chatId: string) => service.forget(chatId),
     setClaudePath: (path: string) => auto.setPath(path),

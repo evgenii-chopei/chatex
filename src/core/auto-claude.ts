@@ -4,7 +4,7 @@ import { MAX_FILE, readDocument, type ReadableFile } from './documents'
 import { Memory, recall } from './memory'
 import { MOODS } from './mood'
 import { unsigned } from './name'
-import { ASSISTANT } from './rules'
+import { ASSISTANT, isPrivate } from './rules'
 import { localTime } from './schedule'
 import type { ChatService } from './service'
 import { spoken, type Speech } from './speech'
@@ -382,9 +382,13 @@ export class AutoClaude {
     const canReact = assistant && !item.task && (own && !item.unclear
       ? true
       : (own || Date.now() - this.service.lastReaction(item.chatId) > REACTION_GAP_MS) && this.random() < MOODS[mood].react * (own || !item.unclear ? 2 : 1))
+    const talk = assistant ? this.service.state.talks[item.chatId] : undefined
     const question: Question = {
       instructions: item.instructions ?? '',
       ...(name ? { assistant: name } : {}),
+      ...(talk?.about ? { topic: talk.about } : {}),
+      ...(talk?.noName ? { noName: true } : {}),
+      ...(assistant && history.some((m) => m.outgoing ? isPrivate(m) : m.chatKind === 'person') ? { alone: true } : {}),
       ...(assistant ? { recentReactions: this.service.recentReactions(item.chatId), mood: MOODS[mood].text, yourShare: `${latest.filter((m) => m.outgoing && this.service.isMine(m)).length} of the last ${latest.length} messages` } : {}),
       ...(assistant && settings.assistantMemory ? { memory: this.service.state.memories[item.chatId]?.notes ?? '' } : {}),
       history: history.map((m, i) => ({

@@ -241,7 +241,16 @@ export interface ChatMemory {
   at: number
 }
 
+/** How the assistant talks in one chat. */
+export interface Talk {
+  /** What the user wants it to talk about there. */
+  about?: string
+  /** Its messages have no name in front, so they look like the user's own. */
+  noName?: boolean
+}
+
 export interface State {
+  talks: Record<string, Talk>
   memories: Record<string, ChatMemory>
   /** The assistant's mood, the same in all chats. */
   mood?: Mood

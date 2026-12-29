@@ -47,6 +47,7 @@ export const emptyState = (): State => ({
   activity: [],
   schedules: [],
   memories: {},
+  talks: {},
   sentIds: [],
   wroteFirst: {},
 })
