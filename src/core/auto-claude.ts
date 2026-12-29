@@ -1,4 +1,4 @@
-import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question } from './claude-cli'
+import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question, type WebTool } from './claude-cli'
 import { unsigned } from './name'
 import { ASSISTANT } from './rules'
 import type { ChatService } from './service'
@@ -182,9 +182,11 @@ export class AutoClaude {
       addressed: item.unclear ? 'unclear' : 'yes',
     }
     this.runs.push(Date.now())
-    const web = item.ruleId === ASSISTANT && this.service.state.settings.assistantWeb
+    // Others in the chat can make it search, but only the user can make it open an address.
+    const allowed = item.ruleId === ASSISTANT && this.service.state.settings.assistantWeb
+    const web: WebTool[] = !allowed ? [] : item.incoming!.own ? ['WebSearch', 'WebFetch'] : ['WebSearch']
     const result = await askClaude(this.service.state.settings.claudePath, question, {
-      timeoutMs: web ? this.timeoutMs * 2 : this.timeoutMs, // a search takes longer
+      timeoutMs: allowed ? this.timeoutMs * 2 : this.timeoutMs, // a search takes longer
       signal,
       web,
     })

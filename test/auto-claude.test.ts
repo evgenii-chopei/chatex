@@ -165,19 +165,22 @@ it('holds a conversation in the assistant chats, even with auto-replies off', as
   expect(calls()).toHaveLength(3)
 }, 10_000)
 
-it('lets only the assistant search the web, and only when allowed', async () => {
+it('gives only the assistant the web, opens links only for the user, and never adds other tools', async () => {
   service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
   start()
   tg.receive('-301', 'weather?', { outgoing: true })
   await until(() => expect(tg.sent).toHaveLength(1))
   tg.receive('201', 'weather?')
   await until(() => expect(tg.sent).toHaveLength(2))
+  tg.receive('-301', 'Bot, weather?')
+  await until(() => expect(tg.sent).toHaveLength(3))
   service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: false })
   tg.receive('-301', 'and now?', { outgoing: true })
-  await until(() => expect(tg.sent).toHaveLength(3))
+  await until(() => expect(tg.sent).toHaveLength(4))
   const tools = calls().map((c) => c.args[c.args.indexOf('--tools') + 1])
-  expect(tools).toEqual(['WebSearch', '', ''])
-  expect(calls().map((c) => c.args.includes('--allowed-tools'))).toEqual([true, false, false])
+  expect(tools).toEqual(['WebSearch,WebFetch', '', 'WebSearch', ''])
+  expect(calls().every((c) => c.args.includes('--strict-mcp-config') && !c.args.includes('--mcp-config'))).toBe(true)
+  expect(calls().map((c) => c.args.includes('--allowed-tools'))).toEqual([true, false, true, false])
 }, 10_000)
 
 it('skips with a reason', async () => {

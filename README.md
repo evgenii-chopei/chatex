@@ -27,7 +27,7 @@ In the Assistant tab you give Claude a name, a character and the chats where you
 
 - It reads every new message in those chats and works out from the conversation when someone is asking or calling it. Otherwise it stays silent.
 - Both of you write from one account, so its messages start with its name. Chatex remembers what it sent and never answers that. A message that starts with the name and a colon also counts as the assistant's.
-- With "Can search the web" on, it can look up current facts such as the weather. Search terms go to the web, so it is told to keep private details out of them. Web search is the only tool it can get.
+- With "Can use the web" on, which is the default, it can search for current facts such as the weather, and open links when you ask. Others in the chat can make it search, but not open links. It never gets Telegram tools, MCP servers or your files: Chatex gives it the last 20 messages as text and sends its answer. Search terms go to the web, so it is told to keep private details out of them.
 - It runs through background answers and does not depend on the auto-replies switch.
 
 ### Background answers
@@ -36,8 +36,8 @@ Off by default. You need [Claude Code](https://code.claude.com/docs) on the same
 
 For each message in the queue, Chatex runs `claude -p` with the last 20 messages of that chat and the rule's instructions. Claude returns a reply or skips. Chatex sends the reply, or shows it as a draft if approval is on.
 
-- The run has no tools (except web search for the assistant, if you allow it), no MCP servers and none of your Claude Code settings, so a message can't make it read or write other chats.
-- One run at a time, 60 seconds each (120 with web search), at most 30 answers and 120 runs an hour. Each run counts toward your Claude plan, also when Claude decides to stay silent.
+- The run has no tools (except the web for the assistant), no MCP servers and none of your Claude Code settings, so a message can't make it read or write other chats.
+- One run at a time, 60 seconds each (120 with the web), at most 30 answers and 120 runs an hour. Each run counts toward your Claude plan, also when Claude decides to stay silent.
 - If you answer first, nothing is sent. If a new message arrives meanwhile, Claude starts over with it.
 - A failed message stays in the queue with a "Let Claude try again" button. Messages older than 5 minutes when Chatex starts are left for you.
 

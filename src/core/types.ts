@@ -130,7 +130,7 @@ export interface Settings {
   access: Access
   /** What Claude is called in chats. Its queued answers start with this. Empty means no name. */
   assistantName: string
-  /** Let the assistant search the web. Rules never get this. */
+  /** Let the assistant search the web and open links. Rules never get this. */
   assistantWeb: boolean
   /** Run Claude Code in the background for messages that wait for Claude. */
   autoClaude: boolean
