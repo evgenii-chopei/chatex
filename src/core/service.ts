@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
-import { signed, unsigned } from './name'
+import { callsName, signed, unsigned } from './name'
 import { ASSISTANT, PROTECTED_CHATS, fillTemplate, isUnclear, pickRule, quietRules } from './rules'
-import type { Access, Activity, Message, Messenger, Rule, State, Waiting } from './types'
+import { nextTime, stillWorthIt, type Repeat } from './schedule'
+import type { Access, Activity, Message, Messenger, Outgoing, Rule, Schedule, State, Waiting } from './types'
 
 const MAX_ACTIVITY = 2000
 const MAX_WAITING = 200
@@ -14,6 +15,12 @@ const STALE_MS = 5 * 60_000
 /** How long a sent message is remembered, to recognise it when Telegram reports it back. */
 const ECHO_MS = 10 * 60_000
 const MAX_TEXT = 4096
+const MAX_SENT_IDS = 1000
+const MAX_SCHEDULES = 30
+export const SAVED = 'Saved Messages'
+/** The assistant does not start conversations at night or in chats that have gone quiet for good. */
+const FIRST_HOURS = { from: 10, to: 21 }
+const HOUR = 3_600_000
 /** In a busy chat every message restarts the delay. This is the longest Claude is kept waiting. */
 const MAX_WAIT_MS = 30_000
 
@@ -51,6 +58,9 @@ export class ChatService extends EventEmitter {
   private messenger: Messenger | null = null
   private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean; unclear: boolean; text: string; since: number }>()
   private sent: { chatId: string; text: string; id?: string; at: number }[] = []
+  /** Messages with no text to recognise them by are being sent, so what Telegram reports has to wait. */
+  private flying = 0
+  private held: Message[] = []
   private lastReply = new Map<string, number>()
   private recentAuto: number[] = []
   /** Per rule, the last message it did not answer and why. For the window only, never saved. */
@@ -101,6 +111,7 @@ export class ChatService extends EventEmitter {
       const m = await this.chat.send(chatId, text, opts)
       entry.id = m.id
       entry.chatId = m.chatId
+      this.remember([m])
       return m
     } catch (e) {
       this.sent = this.sent.filter((s) => s !== entry)
@@ -108,9 +119,32 @@ export class ChatService extends EventEmitter {
     }
   }
 
+  /** Like `send`, for messages that only their id can identify. */
+  private async track<T extends Message | Message[]>(work: () => Promise<T>): Promise<T> {
+    this.flying++
+    try {
+      const sent = await work()
+      this.remember([sent].flat())
+      return sent
+    } finally {
+      this.flying--
+      if (!this.flying) for (const m of this.held.splice(0)) this.handle(m)
+    }
+  }
+
+  private remember(sent: Message[]) {
+    this.state.sentIds = [...this.state.sentIds, ...sent.map((m) => `${m.chatId}:${m.id}`)].slice(-MAX_SENT_IDS)
+    this.save(this.state)
+  }
+
+  /** Whether the assistant wrote this, and not the user. */
+  isMine(m: { chatId: string; id: string; text?: string }) {
+    if (this.state.sentIds.includes(`${m.chatId}:${m.id}`)) return true
+    return m.text !== undefined && unsigned(m.text, this.state.settings.assistantName) !== null
+  }
+
   private isEcho(m: Message) {
-    // The signature is a second lock: whatever happens to the ids, a signed answer is never a question.
-    if (unsigned(m.text, this.state.settings.assistantName) !== null) return true
+    if (this.isMine(m)) return true
     return this.sent.some((s) =>
       s.id === undefined // still being sent, so only the text is known
         ? s.text === m.text.trim() && (s.chatId === m.chatId || s.chatId === 'me')
@@ -172,6 +206,194 @@ export class ChatService extends EventEmitter {
   /** The assistant's latest reactions in this chat, newest last. */
   recentReactions(chatId: string): string[] {
     return this.state.activity.filter((a) => a.chatId === chatId && a.reaction).slice(-5).map((a) => a.outgoing!)
+  }
+
+  async claudeFile(chatId: string, messageId: string) {
+    this.assertClaudeMay(chatId)
+    return this.chat.file(chatId, messageId)
+  }
+
+  async claudeMessage(chatId: string, messageId: string) {
+    this.assertClaudeMay(chatId)
+    return this.chat.message(chatId, messageId)
+  }
+
+  // ---- what the assistant can do besides writing, always in the chat it was asked in ----
+
+  private assertAssistant(item: Waiting) {
+    this.assertClaudeMay(item.chatId)
+    if (item.ruleId !== ASSISTANT || !this.assistantChats().some((c) => c.id === item.chatId)) throw new Error('The assistant is not on in this chat')
+    if (this.state.settings.approveClaude) throw new Error('Answers need approval, so only text can be sent')
+  }
+
+  private assertAsked(item: Waiting) {
+    this.assertAssistant(item)
+    if (!item.incoming?.own || item.task) throw new Error('Only the user can ask for this')
+  }
+
+  private did(item: Waiting, what: string, outgoing?: string) {
+    this.log({
+      kind: 'claude_reply',
+      by: 'claude',
+      summary: `Claude ${what} in ${item.chatTitle}`,
+      chatId: item.chatId,
+      chatTitle: item.chatTitle,
+      incoming: item.incoming?.text,
+      outgoing,
+    })
+  }
+
+  private assistantChats() {
+    return this.state.rules.find((r) => r.id === ASSISTANT)?.people ?? []
+  }
+
+  async claudeMedia(item: Waiting, media: Outgoing, caption?: string) {
+    this.assertAssistant(item)
+    const name = this.state.settings.assistantName
+    const withCaption = media.type === 'voice' || media.type === 'file'
+    const opts = {
+      ...(item.incoming && !item.task && !item.gone ? { replyToId: item.incoming.id } : {}),
+      // A voice is the user's account talking, so it always says whose voice it is.
+      ...(withCaption ? { caption: signed(media.type === 'file' ? (caption ?? '') : '', name).trim() } : {}),
+    }
+    const sent = await this.track(() => this.chat.sendMedia(item.chatId, media, opts))
+    this.did(item, `sent a ${media.type}`, media.type === 'gif' || media.type === 'picture' ? media.query : media.type === 'poll' ? media.question : media.type === 'sticker' ? media.emoji : (caption || (media.type === 'file' ? media.name : undefined)))
+    return sent
+  }
+
+  async claudeEdit(item: Waiting, target: Message, text: string) {
+    this.assertAsked(item)
+    this.assertFromHere(target)
+    const mine = this.isMine(target)
+    await this.chat.edit(item.chatId, target.id, mine ? signed(text, this.state.settings.assistantName) : text)
+    this.did(item, 'edited a message', `${target.text}\n→ ${text}`)
+  }
+
+  async claudeRemove(item: Waiting, targets: Message[]) {
+    this.assertAsked(item)
+    targets.forEach((t) => this.assertFromHere(t))
+    await this.chat.remove(item.chatId, targets.map((t) => t.id))
+    if (targets.some((t) => t.id === item.incoming?.id)) item.gone = true
+    this.did(item, `deleted ${targets.length === 1 ? 'a message' : `${targets.length} messages`}`, targets.map((t) => t.text).join('\n'))
+  }
+
+  /** Other people's words are not ours to change, even where Telegram would allow it. */
+  private assertFromHere(target: Message) {
+    if (!target.outgoing) throw new Error('Only messages from the user’s own account can be edited or deleted')
+  }
+
+  /** Where the assistant may forward to. Not every chat of the user, so a mistake stays small. */
+  forwardTargets() {
+    return [...this.assistantChats().filter((c) => c.name !== SAVED && this.claudeMay(c.id)), { id: 'me', name: SAVED }]
+  }
+
+  async claudeForward(item: Waiting, targets: Message[], to: string) {
+    this.assertAsked(item)
+    const chat = this.forwardTargets().find((c) => c.name === to)
+    if (!chat) throw new Error(`“${to}” is not a chat the assistant can forward to`)
+    await this.track(() => this.chat.forward(item.chatId, targets.map((t) => t.id), chat.id))
+    this.did(item, `forwarded ${targets.length === 1 ? 'a message' : `${targets.length} messages`} to ${chat.name}`, targets.map((t) => t.text).join('\n'))
+  }
+
+  async claudePin(item: Waiting, target: Message, on: boolean) {
+    this.assertAsked(item)
+    await this.track(async () => {
+      await this.chat.pin(item.chatId, target.id, on)
+      return []
+    })
+    this.did(item, `${on ? 'pinned' : 'unpinned'} a message`, target.text)
+  }
+
+  async claudeVote(item: Waiting, target: Message, options: number[]) {
+    this.assertAsked(item)
+    const { poll } = target
+    if (!poll) throw new Error('That message is not a poll')
+    if (poll.closed) throw new Error('The poll is closed')
+    if (!options.length || options.some((o) => !poll.options[o])) throw new Error('The poll has no such option')
+    if (options.length > 1 && !poll.multiple) throw new Error('The poll takes only one answer')
+    await this.chat.vote(item.chatId, target.id, options)
+    this.did(item, `voted in “${poll.question}”`, options.map((o) => poll.options[o].text).join(', '))
+  }
+
+  // ---- things to do later ----
+
+  schedulesIn(chatId: string): Schedule[] {
+    return this.state.schedules.filter((s) => s.chatId === chatId)
+  }
+
+  claudeSchedule(item: Waiting, input: { at: number; repeat: Repeat; task: string }) {
+    this.assertAsked(item)
+    if (!(input.at > this.now().getTime())) throw new Error('That time has passed or is not a time')
+    if (this.state.schedules.length >= MAX_SCHEDULES) throw new Error('There are too many plans already. Delete some in the Assistant tab')
+    this.state.schedules = [...this.state.schedules, { ...input, id: randomUUID().slice(0, 8), chatId: item.chatId, chatTitle: item.chatTitle }]
+    this.did(item, 'planned something', input.task)
+  }
+
+  claudeUnschedule(item: Waiting, ids: string[]) {
+    this.assertAsked(item)
+    const here = this.schedulesIn(item.chatId).filter((s) => ids.includes(s.id))
+    if (!here.length) throw new Error('There is no such plan in this chat')
+    this.state.schedules = this.state.schedules.filter((s) => !here.includes(s))
+    this.did(item, 'cancelled a plan', here.map((s) => s.task).join('\n'))
+  }
+
+  /** User only. */
+  deleteSchedule(id: string) {
+    this.state.schedules = this.state.schedules.filter((s) => s.id !== id)
+    this.changed()
+  }
+
+  /** Called every minute or so. Puts what is due into the queue for Claude. */
+  async tick(chance = 1 / 240) {
+    if (!this.messenger || !this.state.settings.autoClaude) return
+    const now = this.now().getTime()
+    const chats = this.assistantChats().filter((c) => this.claudeMay(c.id))
+    const due = this.state.schedules.filter((s) => s.at <= now)
+    if (due.length) {
+      this.state.schedules = this.state.schedules.flatMap((s) => {
+        if (s.at > now) return [s]
+        const at = nextTime(s.at, s.repeat, now)
+        return at === null ? [] : [{ ...s, at }]
+      })
+      for (const s of due) {
+        if (chats.some((c) => c.id === s.chatId) && stillWorthIt(s, now)) this.queueTask(s.chatId, s.chatTitle, s.task, `${s.id}:${s.at}`)
+      }
+      this.changed()
+    }
+
+    if (!this.state.settings.assistantFirst) return
+    const hour = this.now().getHours()
+    if (hour < FIRST_HOURS.from || hour >= FIRST_HOURS.to) return
+    for (const c of chats) {
+      if (now - (this.state.wroteFirst[c.id] ?? 0) < 20 * HOUR || Math.random() >= chance) continue
+      const last = (await this.chat.readChat(c.id, { limit: 1 }).catch(() => [])).at(-1)
+      // Never write twice in a row without an answer, and leave a running or a dead conversation alone.
+      if (!last || this.isMine(last) || now - last.at < 3 * HOUR || now - last.at > 7 * 24 * HOUR) continue
+      if (this.state.waiting.some((w) => w.chatId === c.id)) continue
+      this.state.wroteFirst = { ...this.state.wroteFirst, [c.id]: now }
+      this.queueTask(c.id, c.name, '', `first:${now}`, true)
+    }
+  }
+
+  private queueTask(chatId: string, chatTitle: string, text: string, id: string, idea = false) {
+    const rule = this.state.rules.find((r) => r.id === ASSISTANT)
+    this.state.waiting = [
+      ...this.state.waiting,
+      {
+        id: randomUUID(),
+        at: Date.now(),
+        kind: 'for_claude' as const,
+        chatId,
+        chatTitle,
+        incoming: { id, sender: '', text, at: Date.now(), own: true },
+        instructions: rule?.action.type === 'claude' ? rule.action.instructions : '',
+        ruleId: ASSISTANT,
+        task: true,
+        // An idea may come to nothing, and then nobody needs to hear about it.
+        unclear: idea,
+      },
+    ].slice(-MAX_WAITING)
+    this.changed()
   }
 
   async claudeSearch(query: string, opts: { chatId?: string; limit?: number } = {}) {
@@ -244,7 +466,7 @@ export class ChatService extends EventEmitter {
     // Take it off the queue before sending, so two answers can't both go out.
     this.drop(id)
     try {
-      await this.send(item.chatId, text, { replyToId: item.incoming?.id })
+      await this.send(item.chatId, text, { replyToId: item.task || item.gone ? undefined : item.incoming?.id })
     } catch (e) {
       this.state.waiting.push(item)
       this.changed()
@@ -277,6 +499,12 @@ export class ChatService extends EventEmitter {
     })
   }
 
+  /** The answer was something other than text, and it is already in the history. */
+  finish(id: string) {
+    this.drop(id)
+    this.changed()
+  }
+
   waitingForClaude(): Waiting[] {
     return this.state.waiting.filter((w) => w.kind === 'for_claude' && this.claudeMay(w.chatId))
   }
@@ -305,13 +533,15 @@ export class ChatService extends EventEmitter {
   }
 
   /** User only. One place for everything about talking with Claude: its name, its chats, its character. */
-  saveAssistant(input: { name: string; chats: Rule['people']; character: string; web?: boolean }) {
+  saveAssistant(input: { name: string; chats: Rule['people']; character: string; web?: boolean; first?: boolean; voice?: number }) {
     for (const c of input.chats) {
       assertAllowed(c.id)
       if (!this.claudeMay(c.id)) throw new Error(`Claude has no access to ${c.name}. Allow it in the Claude tab first.`)
     }
     this.setAssistantName(input.name)
     this.state.settings.assistantWeb = Boolean(input.web)
+    this.state.settings.assistantFirst = Boolean(input.first)
+    if (Number.isInteger(input.voice) && input.voice! >= 0 && input.voice! < 10) this.state.settings.assistantVoice = input.voice!
     const others = this.state.rules.filter((r) => r.id !== ASSISTANT)
     this.cancelPending((ruleId) => ruleId === ASSISTANT)
     this.quiet.delete(ASSISTANT)
@@ -481,6 +711,7 @@ export class ChatService extends EventEmitter {
   }
 
   private handle(m: Message) {
+    if (m.outgoing && this.flying) return void this.held.push(m)
     if (m.outgoing && this.isEcho(m)) return
     const name = this.state.settings.assistantName
     // Talking with the assistant is not an auto-reply, so that switch does not touch it.
@@ -497,11 +728,13 @@ export class ChatService extends EventEmitter {
     if (!rule) return
 
     const key = `${rule.id}:${m.chatId}`
-    const unclear = isUnclear(rule, m, name)
+    const answersMe = m.replyToId !== undefined && this.isMine({ chatId: m.chatId, id: m.replyToId })
+    // Telegram also counts an answer to the user's own message as a mention, and that one is not for the assistant.
+    const unclear = !answersMe && (isUnclear(rule, m, name) || (rule.id === ASSISTANT && !callsName(m.text, name)))
     // Only a background run can read along. A Claude chat would drown in small talk.
     if (unclear && !this.state.settings.autoClaude) return this.noteQuiet(rule, m, 'background answers are off')
     // While a question is already waiting for Claude, fold follow-ups into it.
-    const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId)
+    const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId && !w.task)
     if (rule.action.type === 'claude' && open?.incoming) {
       open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000), at: m.at, own: open.incoming.own && m.outgoing }
       open.unclear = open.unclear && unclear
@@ -593,7 +826,7 @@ export class ChatService extends EventEmitter {
     // What the user asked the assistant is not answered by the user writing more.
     this.cancelPending((_, id, own) => id === chatId && !(keepOwn && own))
     const left = this.state.waiting.filter(
-      (w) => w.chatId !== chatId || w.kind !== 'for_claude' || (keepOwn && w.incoming?.own),
+      (w) => w.chatId !== chatId || w.kind !== 'for_claude' || w.task || (keepOwn && w.incoming?.own),
     )
     if (left.length !== this.state.waiting.length) {
       this.state.waiting = left

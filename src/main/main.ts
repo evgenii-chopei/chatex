@@ -7,6 +7,7 @@ import { claudeApi } from '../core/claude-api'
 import { DemoMessenger, demoState } from '../core/demo'
 import { ChatService } from '../core/service'
 import { SecretFile, upgradeState, plainCodec, type Codec } from '../core/store'
+import { LocalSpeech } from './speech'
 import { TelegramAccount, type Credentials, type TelegramStatus } from '../core/telegram'
 import type { State } from '../core/types'
 
@@ -71,8 +72,13 @@ async function main() {
 
   // ---- Claude ----
 
-  const auto = new AutoClaude(service, { changed, problem: notify })
-  app.on('before-quit', () => auto.close())
+  const speech = new LocalSpeech(join(app.getPath('userData'), 'voices'), changed)
+  const auto = new AutoClaude(service, { changed, problem: notify }, undefined, speech)
+  app.on('before-quit', () => {
+    auto.close()
+    speech.cancel()
+    speech.stop()
+  })
 
   const api = claudeApi(service, status)
   await startBridgeServer(
@@ -101,6 +107,7 @@ async function main() {
       claudeSeen,
       quiet: Object.fromEntries(service.quiet),
       auto: { status: auto.status, active: auto.active, stuck: auto.stuck() },
+      speech: speech.status,
       encrypted,
       builtInKeys: Boolean(builtInKeys),
       openAtLogin: app.getLoginItemSettings().openAtLogin,
@@ -126,6 +133,15 @@ async function main() {
       if (input.chats.length && !service.state.settings.autoClaude) auto.setOn(true)
       else return auto.check()
     },
+    downloadVoices: () => void speech.download(),
+    cancelVoices: () => speech.cancel(),
+    removeVoices: () => speech.remove(),
+    tryVoice: async (voice: number) => {
+      const name = service.state.settings.assistantName || 'твій асистент'
+      const { data } = await speech.say(`Привіт! Це ${name}. Ось так я звучу.`, 'uk', voice)
+      return `data:audio/ogg;base64,${Buffer.from(data).toString('base64')}`
+    },
+    deleteSchedule: (id: string) => service.deleteSchedule(id),
     setClaudePath: (path: string) => auto.setPath(path),
     checkClaude: () => auto.check(),
     retryClaude: (id: string) => auto.retry(id),

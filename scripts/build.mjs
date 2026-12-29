@@ -50,12 +50,14 @@ await Promise.all([
     },
     banner: { js: 'const __mtcuteUrl = require("node:url").pathToFileURL(__filename).href;' },
   }),
-  build({ ...node, entryPoints: { preload: 'src/main/preload.ts' }, outdir: 'dist', outExtension: { '.js': '.cjs' }, external: ['electron'] }),
+  build({ ...node, entryPoints: { 'speech-worker': 'src/main/speech-worker.ts' }, outdir: 'dist', outExtension: { '.js': '.cjs' }, external: ['sherpa-onnx-node'] }),
+  build({ ...node, entryPoints: { preload: 'src/main/preload.ts', 'codec-preload': 'src/main/codec-preload.ts' }, outdir: 'dist', outExtension: { '.js': '.cjs' }, external: ['electron'] }),
   build({ ...common, platform: 'browser', format: 'iife', entryPoints: { app: 'src/renderer/app.ts' }, outdir: 'dist/renderer' }),
   build({ ...node, entryPoints: { index: 'src/mcp/index.ts' }, outdir: 'dist/mcpb/server' }),
 ])
 
 cpSync('src/renderer/index.html', 'dist/renderer/index.html')
+cpSync('src/renderer/codec.html', 'dist/renderer/codec.html')
 cpSync('src/renderer/style.css', 'dist/renderer/style.css')
 cpSync('assets', 'dist/assets', { recursive: true })
 for (const f of ['mtcute.wasm', 'mtcute-simd.wasm']) cpSync(`node_modules/@mtcute/wasm/${f}`, `dist/${f}`)

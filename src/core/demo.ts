@@ -1,4 +1,4 @@
-import type { Chat, ChatKind, ListOptions, Message, Messenger, Photo, State } from './types'
+import type { Chat, ChatKind, ListOptions, Message, Messenger, Outgoing, Photo, State } from './types'
 
 const ME = '100'
 const minute = 60_000
@@ -85,12 +85,55 @@ export class DemoMessenger implements Messenger {
     return true
   }
 
+  /** What was done to messages, for tests. */
+  readonly done: unknown[][] = []
+  readonly media: (Outgoing & { chatId: string; caption?: string; replyToId?: string })[] = []
+  readonly files = new Map<string, Uint8Array>()
+
+  async file(_chatId: string, messageId: string) {
+    return this.files.get(messageId) ?? null
+  }
+
+  async message(chatId: string, messageId: string) {
+    return this.messages.find((m) => m.chatId === chatId && m.id === messageId) ?? null
+  }
+
+  async sendMedia(chatId: string, media: Outgoing, opts: { replyToId?: string; caption?: string } = {}) {
+    this.media.push({ ...media, ...opts, chatId })
+    return this.own(chatId, [`[${media.type}]`, opts.caption].filter(Boolean).join(' '))
+  }
+
+  async edit(...args: unknown[]) {
+    this.done.push(['edit', ...args])
+  }
+
+  async remove(...args: unknown[]) {
+    this.done.push(['remove', ...args])
+  }
+
+  async forward(chatId: string, ids: string[], toChatId: string) {
+    this.done.push(['forward', chatId, ids, toChatId])
+    return Promise.all(ids.map(async (id) => this.own(toChatId, (await this.message(chatId, id))!.text)))
+  }
+
+  async pin(...args: unknown[]) {
+    this.done.push(['pin', ...args])
+  }
+
+  async vote(...args: unknown[]) {
+    this.done.push(['vote', ...args])
+  }
+
   async title(chatId: string) {
     return this.chats.find((c) => c.id === chatId)?.title ?? 'Unknown chat'
   }
 
   async send(chatId: string, text: string, opts: { replyToId?: string } = {}) {
     this.sent.push({ chatId, text, ...opts })
+    return this.own(chatId, text)
+  }
+
+  private async own(chatId: string, text: string) {
     const m: Message = {
       id: String(this.nextId++),
       chatId,
@@ -118,7 +161,10 @@ export class DemoMessenger implements Messenger {
 export function demoState(): State {
   const now = Date.now()
   return {
-    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, autoClaude: false, claudePath: '' },
+    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', assistantWeb: true, assistantFirst: false, assistantVoice: 6, autoClaude: false, claudePath: '' },
+    schedules: [],
+    sentIds: [],
+    wroteFirst: {},
     rules: [
       {
         id: 'r1', name: 'Olena, any time', enabled: true, people: [{ id: '201', name: 'Olena Kovalenko' }], groups: false, ownMessages: false, context: false,

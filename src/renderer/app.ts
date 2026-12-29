@@ -2,8 +2,9 @@ import QRCode from 'qrcode'
 import { ASSISTANT } from '../core/rules'
 import type { ClaudeStatus } from '../core/claude-cli'
 import type { RuleInput } from '../core/service'
+import type { SpeechStatus } from '../main/speech'
 import type { TelegramStatus } from '../core/telegram'
-import type { Access, Activity, Chat, ChatKind, Rule, State, Waiting } from '../core/types'
+import type { Access, Activity, Chat, ChatKind, Rule, Schedule, State, Waiting } from '../core/types'
 
 interface Snapshot {
   telegram: TelegramStatus
@@ -11,6 +12,7 @@ interface Snapshot {
   claudeSeen: number | null
   quiet: Record<string, { at: number; chatTitle: string; reason: string }>
   auto: { status: ClaudeStatus | null; active: string | null; stuck: string[] }
+  speech: SpeechStatus
   encrypted: boolean
   builtInKeys: boolean
   openAtLogin: boolean
@@ -465,11 +467,13 @@ function assistantPage(): Child[] {
   const picker = chatPicker(rule?.people ?? [], { empty: 'No chats yet. Pick a group, or Saved Messages to talk in private.', onChange: () => (dirty = true) })
   const character = h('textarea', { rows: 4, value: rule?.action.type === 'claude' ? rule.action.instructions : '', placeholder: 'Friendly, short, a bit ironic. Knows a lot about programming.' }) as HTMLTextAreaElement
   const web = h('input', { type: 'checkbox', checked: settings.assistantWeb }) as HTMLInputElement
+  const first = h('input', { type: 'checkbox', checked: settings.assistantFirst }) as HTMLInputElement
+  const voice = h('select', {}, VOICES.map((label, i) => h('option', { value: String(i), selected: i === settings.assistantVoice }, label))) as HTMLSelectElement
   const save = async (e: Event) => {
     e.preventDefault()
     ;(document.activeElement as HTMLElement | null)?.blur()
     const chats = picker.chosen()
-    if (await call('saveAssistant', { name: name.value, chats, character: character.value, web: web.checked })) {
+    if (await call('saveAssistant', { name: name.value, chats, character: character.value, web: web.checked, first: first.checked, voice: Number(voice.value) })) {
       dirty = false
       void refresh()
       toast(chats.length ? 'Saved. Write something in the chat.' : 'Saved. The assistant is off until you choose a chat.')
@@ -491,9 +495,62 @@ function assistantPage(): Child[] {
       h('label', {}, 'Character', character, h('small', {}, 'Optional. It already picks up your manner from the chat.')),
       h('div', {},
         h('label', { className: 'inline' }, web, 'Can use the web'),
-        h('small', {}, 'It searches for current facts, checks the weather and opens web pages you ask about. It has no access to Telegram, MCP servers or your files.')),
+        h('small', {}, 'It searches for current facts, checks the weather and opens web pages you ask about. It has no access to your other chats, MCP servers or your files.')),
+      h('div', {},
+        h('label', { className: 'inline' }, first, 'Can start a conversation'),
+        h('small', {}, 'At most once a day in each chat, between 10:00 and 21:00, when the chat has been quiet for a few hours.')),
+      snap.speech.step === 'ready' && h('div', { className: 'row path' },
+        h('label', {}, 'Voice', voice),
+        h('button', { type: 'button', onclick: async (e: Event) => {
+          const button = e.target as HTMLButtonElement
+          button.disabled = true
+          const sound = await call<string>('tryVoice', Number(voice.value))
+          button.disabled = false
+          if (sound) void new Audio(sound).play()
+        } }, 'Listen')),
       h('div', { className: 'row' }, h('button', { className: 'primary' }, 'Save'))),
+    voiceCard(),
+    ...plans(),
     h('small', {}, 'Claude reads every new message in these chats, which uses your Claude plan. At most 30 answers an hour.'),
+  ]
+}
+
+const VOICES = [1, 2, 3, 4, 5].map((n) => `Woman ${n}`).concat([1, 2, 3, 4, 5].map((n) => `Man ${n}`))
+
+function voiceCard(): HTMLElement {
+  const s = snap.speech
+  const card = (text: string, ...buttons: Child[]) =>
+    h('article', { className: 'card' }, h('strong', {}, 'Voice messages'), h('p', {}, text), buttons.length > 0 && h('div', { className: 'row' }, buttons))
+  const start = (label: string) => h('button', { onclick: () => call('downloadVoices') }, label)
+  const cancel = h('button', { onclick: () => call('cancelVoices') }, 'Cancel')
+  switch (s.step) {
+    case 'ready':
+      return card('On. It listens to voice messages and videos, and can answer by voice. The sound never leaves this computer. Claude gets only the words.',
+        h('button', { onclick: () => confirmButton('Delete the voices from this computer? It frees about 800 MB.', 'Delete', () => call('removeVoices')) }, 'Turn off'))
+    case 'downloading':
+      return card(`Downloading, ${s.percent}%…`, cancel)
+    case 'unpacking':
+      return card('Unpacking…', cancel)
+    case 'failed':
+      return card(s.error, start('Try again'))
+    default:
+      return card('Lets it listen to voice messages and videos, and answer by voice. This works on your computer, for free. It needs one download of about 620 MB.', start('Turn on'))
+  }
+}
+
+const REPEAT: Record<Schedule['repeat'], string> = { once: '', daily: 'every day', weekdays: 'every weekday', weekly: 'every week', monthly: 'every month' }
+
+function plans(): Child[] {
+  const { schedules } = snap.state
+  if (!schedules.length) return []
+  return [
+    h('h2', {}, 'Planned'),
+    ...[...schedules].sort((a, b) => a.at - b.at).map((s) =>
+      h('article', { className: 'card' },
+        h('header', {}, h('strong', {}, s.chatTitle),
+          h('time', {}, [new Date(s.at).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), REPEAT[s.repeat]].filter(Boolean).join(', '))),
+        h('p', {}, s.task),
+        h('div', { className: 'row' }, h('button', { onclick: () => call('deleteSchedule', s.id) }, 'Delete')))),
   ]
 }
 

@@ -1,7 +1,11 @@
+import type { Actions, Powers } from './actions'
 import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question, type WebTool } from './claude-cli'
+import { MAX_FILE, readDocument, type ReadableFile } from './documents'
 import { unsigned } from './name'
 import { ASSISTANT } from './rules'
+import { localTime } from './schedule'
 import type { ChatService } from './service'
+import { spoken, type Speech } from './speech'
 import { getWeather } from './weather'
 import type { Message, Photo, Waiting } from './types'
 
@@ -12,7 +16,22 @@ const STALE_MS = 5 * 60_000
 const HISTORY = 20
 const MAX_PHOTOS = 4
 const PHOTO_TIMEOUT_MS = 15_000
+const MAX_FILES = 2
+const MAX_SOUNDS = 4
+const MAX_SOUND_SECONDS = 15 * 60
+const SOUND_TIMEOUT_MS = 120_000
+const TICK_MS = 30_000
+
+type Entry = Question['history'][number]
 const LINK = /https?:\/\/|\w\.\w{2,}\//i
+
+interface Asked {
+  result: Answer
+  /** The history Claude saw, in the order of its numbers. */
+  messages: Message[]
+  /** Asks once more for a text only, after something did not work. */
+  again(problem: string): Promise<Answer>
+}
 
 /**
  * Answers what rules put in the queue for Claude, by running Claude Code in the background.
@@ -26,6 +45,9 @@ export class AutoClaude {
   weather: (place: string, signal?: AbortSignal) => Promise<unknown> = getWeather
   /** Telegram needs a moment to make the preview of a new link. */
   previewWaitMs = 2500
+  /** What was said in a message, so nothing is listened to twice. */
+  private heard = new Map<string, string>()
+  private readonly clock = setInterval(() => void this.service.tick().catch((e) => console.error('[plans]', e.message)), TICK_MS)
   /** Waiting item to the message it failed on. A new message in the chat gets a new try. */
   private failed = new Map<string, string>()
   private forced = new Set<string>()
@@ -40,6 +62,7 @@ export class AutoClaude {
     private service: ChatService,
     private hooks: { changed(): void; problem(title: string, text: string): void },
     private timeoutMs = 60_000,
+    private speech: Speech | null = null,
   ) {
     service.on('change', this.pump)
     if (this.on) void this.check()
@@ -84,6 +107,7 @@ export class AutoClaude {
   }
 
   close() {
+    clearInterval(this.clock)
     this.service.off('change', this.pump)
     this.abort?.abort()
   }
@@ -130,14 +154,18 @@ export class AutoClaude {
 
   private async handle(id: string, messageId: string) {
     try {
-      const result = await this.ask(id, messageId)
+      const asked = await this.ask(id, messageId)
       // A newer message leaves the item in the queue, and the next round starts over with it.
       const now = this.current(id, messageId)
-      if (!result || !this.on || !now || !this.allowed(now)) return
+      if (!asked || !this.on || !now || !this.allowed(now)) return
       this.forced.delete(id)
+      const { result } = asked
       if (result.action === 'answer') {
         this.answers.push(Date.now())
-        await this.service.answer(id, result.text, 'claude')
+        const text = await this.act(now, asked)
+        const left = this.current(id, messageId)
+        if (left && text) await this.service.answer(id, text, 'claude')
+        else if (left) this.service.finish(id)
       } else if (result.action === 'weather') {
         throw new ClaudeError('Claude asked for the weather again instead of answering.')
       } else if (result.action === 'ignore' && this.current(id, messageId)?.unclear) {
@@ -146,7 +174,7 @@ export class AutoClaude {
       else this.service.dismiss(id, 'claude', result.reason)
       this.lastProblem = ''
       // Some chats allow no reactions or only certain ones. That is not worth an error.
-      if (result.reaction && now.ruleId === ASSISTANT) await this.service.claudeReact(now, result.reaction).catch(() => {})
+      if (result.reaction && now.ruleId === ASSISTANT && !now.task) await this.service.claudeReact(now, result.reaction).catch(() => {})
     } catch (e) {
       const item = this.current(id, messageId)
       if (!this.on || !item || !this.allowed(item)) return
@@ -159,6 +187,99 @@ export class AutoClaude {
       if (text !== this.lastProblem) this.hooks.problem(`Claude could not answer ${item.chatTitle}`, text)
       this.lastProblem = text
     }
+  }
+
+  /** Does what Claude asked for besides writing. Returns the text that still has to be sent. */
+  private async act(item: Waiting, { result, messages, again }: Asked): Promise<string> {
+    if (result.action !== 'answer') return ''
+    const { actions, text } = result
+    const at = (n: number) => {
+      const m = messages[n - 1]
+      if (!m) throw new Error(`there is no message ${n}`)
+      return m
+    }
+    let rest = text
+    const steps: [keyof Actions, () => unknown][] = [
+      ['vote', () => this.service.claudeVote(item, at(actions.vote!.message), actions.vote!.options.map((o) => o - 1))],
+      ['edit', () => this.service.claudeEdit(item, at(actions.edit!.message), actions.edit!.text)],
+      ['forward', () => this.service.claudeForward(item, actions.forward!.messages.map(at), actions.forward!.to)],
+      ['pin', () => this.service.claudePin(item, at(actions.pin!.message), actions.pin!.on)],
+      ['delete', () => this.service.claudeRemove(item, [...new Set(actions.delete!)].map(at))],
+      ['unschedule', () => this.service.claudeUnschedule(item, actions.unschedule!)],
+      ['schedule', () => this.service.claudeSchedule(item, { ...actions.schedule!, at: localTime(actions.schedule!.at) })],
+      ['voice', async () => {
+        const words = spoken(text)
+        if (!this.speech?.ready || !words) return
+        const voice = await this.speech.say(words, actions.voice!, this.service.state.settings.assistantVoice)
+        if (!this.current(item.id, item.incoming!.id)) return
+        const sent = await this.service.claudeMedia(item, { type: 'voice', ...voice }, text)
+        this.keepHeard(sent, text)
+        rest = ''
+      }],
+      ['send', async () => {
+        const send = actions.send!
+        if (send.type !== 'file') return this.service.claudeMedia(item, send)
+        // A caption holds only 1024 characters. A longer text goes on its own.
+        const caption = rest.length <= 900 ? rest : ''
+        await this.service.claudeMedia(item, { type: 'file', name: send.name, data: new TextEncoder().encode(send.content) }, caption)
+        if (caption) rest = ''
+      }],
+    ]
+    const done: string[] = []
+    const wanted = steps.filter(([name]) => actions[name] !== undefined)
+    for (const [name, work] of wanted) {
+      if (!this.current(item.id, item.incoming!.id)) return ''
+      try {
+        await work()
+        done.push(name)
+      } catch (e) {
+        const skipped = wanted.map(([n]) => n).slice(done.length + 1)
+        const why = (e as Error).message
+        this.service.claudeFailed(item, `${name}: ${why}`)
+        // What Claude wrote assumed that everything works, so it writes again.
+        const second = await again(`Worked: ${done.join(', ') || 'nothing'}. Did not work: ${name} (${why}). Not tried: ${skipped.join(', ') || 'nothing'}.`)
+        return second.action === 'answer' ? second.text : ''
+      }
+    }
+    return rest
+  }
+
+  private keepHeard(m: { chatId: string; id: string }, text: string) {
+    this.heard.set(`${m.chatId}:${m.id}`, text)
+    if (this.heard.size > 300) this.heard.delete(this.heard.keys().next().value!)
+  }
+
+  /** Listens to the latest recordings, the newest first, so the one that matters is never left out. */
+  private async listen(history: Message[], signal: AbortSignal) {
+    if (!this.speech?.ready) return
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(SOUND_TIMEOUT_MS)])
+    const sounds = history.filter((m) => m.audio && m.audio.seconds <= MAX_SOUND_SECONDS).slice(-MAX_SOUNDS).reverse()
+    for (const m of sounds) {
+      if (stop.aborted) return
+      if (this.heard.has(`${m.chatId}:${m.id}`)) continue
+      try {
+        const data = await this.service.claudeFile(m.chatId, m.id)
+        if (data) this.keepHeard(m, await this.speech.hear(data, stop))
+      } catch (e) {
+        console.error('[speech]', (e as Error).message)
+        // A video without sound stays one. Anything else may work next time.
+        if (/decode/i.test((e as Error).message)) this.keepHeard(m, '')
+      }
+    }
+  }
+
+  private async files(history: Message[]) {
+    const found = new Map<string, ReadableFile>()
+    for (const m of history.filter((m) => m.file && m.file.size <= MAX_FILE).slice(-MAX_FILES)) {
+      try {
+        const data = await this.service.claudeFile(m.chatId, m.id)
+        const file = data && readDocument(m.file!.name, m.file!.mime, data)
+        if (file) found.set(m.id, file)
+      } catch (e) {
+        console.error('[files]', (e as Error).message)
+      }
+    }
+    return found
   }
 
   /** The latest pictures in the chat, oldest first. One that can't be loaded is left out. */
@@ -177,7 +298,14 @@ export class AutoClaude {
     return new Map(latest.flatMap((m, i) => (loaded[i] ? [[m.id, loaded[i]] as const] : [])))
   }
 
-  private async ask(id: string, messageId: string): Promise<Answer | null> {
+  /** The message that the new one replies to, when it is too old to be in the history. */
+  private async answered(item: Waiting, history: Message[]) {
+    const id = history.find((m) => m.id === item.incoming!.id)?.replyToId
+    if (!id || history.some((m) => m.id === id)) return null
+    return this.service.claudeMessage(item.chatId, id).catch(() => null)
+  }
+
+  private async ask(id: string, messageId: string): Promise<Asked | null> {
     const hourAgo = Date.now() - 3_600_000
     this.runs = this.runs.filter((t) => t > hourAgo)
     this.answers = this.answers.filter((t) => t > hourAgo)
@@ -198,41 +326,85 @@ export class AutoClaude {
       if (signal.aborted || !this.current(id, messageId)) return null
       history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
     }
-    const photos = start.ruleId === ASSISTANT ? await this.photos(history, signal) : new Map<string, Photo>()
+    const { settings } = this.service.state
+    const name = settings.assistantName
+    const assistant = start.ruleId === ASSISTANT
+    const [photos, files] = assistant
+      ? await Promise.all([this.photos(history, signal), this.files(history), this.listen(history, signal)])
+      : [new Map<string, Photo>(), new Map<string, ReadableFile>()]
+    const answered = await this.answered(start, history)
     const item = this.current(id, messageId)
     if (!item || signal.aborted) return null
-    const numbers = [...photos.keys()]
-    const name = this.service.state.settings.assistantName
+
+    const powers: Powers = !assistant || !name || settings.approveClaude ? 'none' : item.incoming!.own && !item.task ? 'all' : 'chat'
+    const canSpeak = powers !== 'none' && Boolean(this.speech?.ready)
+    const photoIds = [...photos.keys()]
+    const fileIds = [...files.keys()]
+    const from = (m: Message): Pick<Entry, 'by' | 'name' | 'text'> => {
+      if (!m.outgoing) return { by: 'other', name: m.senderName, text: m.text }
+      return this.service.isMine(m) ? { by: 'assistant', text: unsigned(m.text, name) ?? m.text } : { by: 'user', text: m.text }
+    }
+    /** The number of the message that was answered, or the message itself if it is not in the history. */
+    const answers = (replyToId?: string) => {
+      const n = history.findIndex((m) => m.id === replyToId) + 1
+      return n ? { answers: n } : answered && answered.id === replyToId ? { answers: from(answered) } : {}
+    }
+    const { incoming } = item
+    const self = history.find((m) => m.id === messageId)
+    const said = this.heard.get(`${item.chatId}:${messageId}`)
     const question: Question = {
       instructions: item.instructions ?? '',
       ...(name ? { assistant: name } : {}),
-      ...(item.ruleId === ASSISTANT ? { recentReactions: this.service.recentReactions(item.chatId) } : {}),
-      history: history.map((m) => {
-        const at = new Date(m.at).toISOString()
-        const extra = { ...(photos.has(m.id) ? { photo: numbers.indexOf(m.id) + 1 } : {}), ...(m.link ? { link: m.link } : {}) }
-        if (!m.outgoing) return { by: 'other', name: m.senderName, text: m.text, at, ...extra }
-        const mine = unsigned(m.text, name)
-        return mine === null ? { by: 'user', text: m.text, at, ...extra } : { by: 'assistant', text: mine, at, ...extra }
-      }),
-      incoming: { ...(item.incoming!.own ? { by: 'user' } : { by: 'other', name: item.incoming!.sender }), text: item.incoming!.text },
+      ...(assistant ? { recentReactions: this.service.recentReactions(item.chatId) } : {}),
+      history: history.map((m, i) => ({
+        ...(powers === 'none' ? {} : { n: i + 1 }),
+        ...from(m),
+        at: new Date(m.at).toISOString(),
+        ...(photos.has(m.id) ? { photo: photoIds.indexOf(m.id) + 1 } : {}),
+        ...(files.has(m.id) ? { file: fileIds.indexOf(m.id) + 1 } : {}),
+        ...(this.heard.get(`${m.chatId}:${m.id}`) ? { heard: this.heard.get(`${m.chatId}:${m.id}`) } : {}),
+        ...(m.link ? { link: m.link } : {}),
+        ...(m.poll ? { poll: m.poll } : {}),
+        ...answers(m.replyToId),
+      })),
+      incoming: {
+        ...(item.task ? { by: 'plan' } : incoming!.own ? { by: 'user' } : { by: 'other', name: incoming!.sender }),
+        text: [incoming!.text, said].filter(Boolean).join(' '),
+        ...answers(self?.replyToId),
+      },
+      ...(powers === 'all'
+        ? {
+            forwardTo: this.service.forwardTargets().map((c) => c.name),
+            plans: this.service.schedulesIn(item.chatId).map((s) => ({ id: s.id, at: new Date(s.at).toString(), repeat: s.repeat, task: s.task })),
+          }
+        : {}),
       now: new Date().toString(),
       addressed: item.unclear ? 'unclear' : 'yes',
     }
     this.runs.push(Date.now())
     // Others in the chat can make it search, but only the user can make it open an address.
-    const allowed = item.ruleId === ASSISTANT && this.service.state.settings.assistantWeb
-    const web: WebTool[] = !allowed ? [] : item.incoming!.own ? ['WebSearch', 'WebFetch'] : ['WebSearch']
+    const allowed = assistant && settings.assistantWeb
+    const web: WebTool[] = !allowed ? [] : item.incoming!.own && !item.task ? ['WebSearch', 'WebFetch'] : ['WebSearch']
     const options: Parameters<typeof askClaude>[2] & object = {
       // Talking with the user deserves the better model. Reading along does not.
-      model: item.ruleId === ASSISTANT && (item.incoming!.own || !item.unclear) ? 'sonnet' : 'haiku',
+      model: assistant && (item.incoming!.own || !item.unclear) ? 'sonnet' : 'haiku',
       timeoutMs: allowed ? this.timeoutMs * 2 : this.timeoutMs, // a search takes longer
       signal,
       web,
       photos: [...photos.values()],
+      files: [...files.values()],
+      powers,
+      canSpeak,
     }
-    const path = this.service.state.settings.claudePath
-    let result = await askClaude(path, question, options)
-    if (item.ruleId === ASSISTANT && options.model === 'haiku' && result.action !== 'ignore') {
+    const path = settings.claudePath
+    let result = await askClaude(path, question, options).catch((e: Error) => {
+      // A locked or huge PDF makes the whole request fail. The words around it may be enough.
+      if (!files.size || signal.aborted || (e instanceof ClaudeError && e.state)) throw e
+      options.files = []
+      this.runs.push(Date.now())
+      return askClaude(path, question, options)
+    })
+    if (assistant && options.model === 'haiku' && result.action !== 'ignore') {
       // Haiku found that someone talks to the assistant. The answer itself is for the better model.
       if (!this.current(id, messageId)) return null
       options.model = 'sonnet'
@@ -247,6 +419,10 @@ export class AutoClaude {
       result = await askClaude(path, question, options)
     }
     if (this.status?.state !== 'ready') void this.check()
-    return result
+    const again = (problem: string) => {
+      this.runs.push(Date.now())
+      return askClaude(path, { ...question, addressed: 'yes', problem }, { ...options, powers: 'none', canSpeak: false })
+    }
+    return { result, messages: history, again }
   }
 }

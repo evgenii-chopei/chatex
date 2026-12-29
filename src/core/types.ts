@@ -1,3 +1,5 @@
+import type { Repeat } from './schedule'
+
 export type ChatKind = 'person' | 'bot' | 'group' | 'channel'
 
 export interface Chat {
@@ -26,7 +28,22 @@ export interface Message {
   hasPhoto?: boolean
   /** What the messenger's own preview says about a link in the message. */
   link?: LinkPreview
+  /** The message this one answers. */
+  replyToId?: string
+  /** It has sound that can be fetched with `file`: a voice message, a video or a recording. */
+  audio?: { seconds: number }
+  /** A document that can be fetched with `file`. */
+  file?: { name: string; mime: string; size: number }
+  poll?: { question: string; options: { text: string; votes: number; chosen: boolean }[]; multiple: boolean; closed: boolean }
 }
+
+/** Something other than text to send. */
+export type Outgoing =
+  | { type: 'voice'; data: Uint8Array; seconds: number }
+  | { type: 'gif' | 'picture'; query: string }
+  | { type: 'sticker'; emoji: string }
+  | { type: 'file'; name: string; data: Uint8Array }
+  | { type: 'poll'; question: string; options: string[]; multiple: boolean }
 
 export interface LinkPreview {
   url: string
@@ -65,6 +82,18 @@ export interface Messenger {
   photo(chatId: string, messageId: string): Promise<Photo | null>
   /** Puts an emoji on a message. False if the user already reacted to it, which stays as it is. */
   react(chatId: string, messageId: string, emoji: string): Promise<boolean>
+  /** The bytes behind `audio` or `file`, or null if there are none any more. */
+  file(chatId: string, messageId: string): Promise<Uint8Array | null>
+  message(chatId: string, messageId: string): Promise<Message | null>
+  /** Only a voice message or a file can have a caption. */
+  sendMedia(chatId: string, media: Outgoing, opts?: { replyToId?: string; caption?: string }): Promise<Message>
+  edit(chatId: string, messageId: string, text: string): Promise<void>
+  /** Deletes for everyone. */
+  remove(chatId: string, messageIds: string[]): Promise<void>
+  forward(chatId: string, messageIds: string[], toChatId: string): Promise<Message[]>
+  pin(chatId: string, messageId: string, on: boolean): Promise<void>
+  /** Options count from 0. */
+  vote(chatId: string, messageId: string, options: number[]): Promise<void>
   /** The real name of a chat, never one that Claude supplied. */
   title(chatId: string): Promise<string>
   send(chatId: string, text: string, opts?: { replyToId?: string }): Promise<Message>
@@ -111,6 +140,10 @@ export interface Waiting {
   draft?: string
   ruleName?: string
   ruleId?: string
+  /** The message was deleted, so an answer can't point to it. */
+  gone?: boolean
+  /** Not a message: something the assistant does on its own, planned or as an idea. */
+  task?: boolean
   /** Nobody clearly called the assistant. Claude decides if the message is for it. */
   unclear?: boolean
 }
@@ -155,13 +188,33 @@ export interface Settings {
   assistantName: string
   /** Let the assistant search the web and open links. Rules never get this. */
   assistantWeb: boolean
+  /** Let the assistant start a conversation itself, at most once a day in a chat. */
+  assistantFirst: boolean
+  /** Which of the voices it speaks with. */
+  assistantVoice: number
   /** Run Claude Code in the background for messages that wait for Claude. */
   autoClaude: boolean
   /** Where Claude Code is. Empty means look in the usual places. */
   claudePath: string
 }
 
+/** Something the user asked the assistant to do later in a chat. */
+export interface Schedule {
+  id: string
+  chatId: string
+  chatTitle: string
+  /** The next time. */
+  at: number
+  repeat: Repeat
+  task: string
+}
+
 export interface State {
+  schedules: Schedule[]
+  /** What Chatex sent, as "chat:message", so it knows its own messages when they have no name in front. */
+  sentIds: string[]
+  /** When the assistant last had the chance to start a conversation, per chat. */
+  wroteFirst: Record<string, number>
   settings: Settings
   rules: Rule[]
   waiting: Waiting[]

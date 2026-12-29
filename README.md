@@ -30,8 +30,14 @@ In the Assistant tab you give Claude a name, a character and the chats where you
 - With "Can use the web" on, which is the default, it can search for current facts and open web pages when you ask. For weather, Chatex gets the forecast from [Open-Meteo](https://open-meteo.com) and sends it only the name of the place. Others in the chat can make it search, but not open links. It never gets Telegram tools, MCP servers or your files: Chatex gives it the last 20 messages as text and sends its answer. Search terms go to the web, so it is told to keep private details out of them.
 - It behaves as your alter ego: it picks up your manner from the chat, and everyone in the chosen chats can talk with it. It does not speak for you about plans or promises, and says it is an AI when someone sincerely asks.
 - It answers messages that expect an answer. Others may get just an emoji, when it likes them or does not. The reaction comes from your account. It never replaces your own, and there are none while answers need your approval.
-- It sees the last four pictures in the chat: photos, stickers, and one frame of a video or GIF. It can't watch or hear a video. Disappearing photos and videos are never loaded.
+- It sees the last four pictures in the chat: photos, stickers, and one frame of a video or GIF. It can't watch a whole video. Disappearing photos and videos are never loaded.
 - It reads Telegram's own preview of a link, with the title, text and picture. That covers most Instagram posts, TikToks and YouTube videos.
+- It reads PDF, Word, Excel, PowerPoint and text files up to 8 MB, and sees which message someone answers.
+- It can send GIFs, pictures from the web, stickers, polls and text files that it writes. GIFs and pictures come from Telegram's own @gif and @pic, which get the search words.
+- When you ask, and only you, it can edit and delete messages sent from your account, pin, vote, and forward messages to the chosen chats or Saved Messages. None of this works while answers need your approval.
+- You can have it do something later, once or every day, weekday, week or month. The plans are listed in the Assistant tab. Chatex must be running at that time.
+- With "Can start a conversation" on, it may write first, at most once a day in a chat. This is off by default.
+- With "Voice messages" on, it listens to voice messages, videos and recordings up to 15 minutes, and can answer by voice. This runs on your computer with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), NVIDIA Parakeet v3 and Supertonic 3. The models are one download of about 620 MB. Claude gets only the words.
 - It uses Claude Sonnet when someone talks to it, and Haiku for reading along and for rules.
 - It runs through background answers and does not depend on the auto-replies switch.
 

@@ -1,5 +1,8 @@
 import { MemoryStorage, TelegramClient, Thumbnail, tl, type Dialog, type FileLocation, type Message as TgMessage, type Peer, type Photo as TgPhoto } from '@mtcute/node'
-import type { Account, Chat, ChatKind, ListOptions, LinkPreview, Message, Messenger, Photo } from './types'
+import { Long } from '@mtcute/core'
+import { randomBytes } from 'node:crypto'
+import { canRead } from './documents'
+import type { Account, Chat, ChatKind, ListOptions, LinkPreview, Message, Messenger, Outgoing, Photo } from './types'
 
 export interface Credentials {
   apiId: number
@@ -31,6 +34,14 @@ const describe = (m: TgMessage): string => {
 }
 
 type Media = TgMessage['media']
+/** Long videos would take minutes to load and to listen to. */
+const MAX_DOWNLOAD = 60_000_000
+
+/** The best results come first. Not always the very first one, so it does not repeat itself. */
+function any<T>(found: T[], what: string): T {
+  if (!found.length) throw new Error(`No ${what} was found for that`)
+  return found[Math.floor(Math.random() * found.length)]
+}
 /** Claude takes pictures up to 5 MB. */
 const MAX_PICTURE = 4_000_000
 
@@ -59,6 +70,41 @@ export function pictureOf(media: Media): FileLocation | null {
     }
     default:
       return null
+  }
+}
+
+/** Sound that can be listened to. Media set to disappear is left alone. */
+export function soundOf(media: Media) {
+  if (media?.type === 'audio') return media
+  if (media?.type === 'voice') return media.ttlSeconds ? null : media
+  if (media?.type === 'video') return media.ttlSeconds || media.isAnimation ? null : media
+  return null
+}
+
+const nameOf = (d: { fileName: string | null }) => d.fileName ?? 'file'
+const documentOf = (media: Media) => (media?.type === 'document' && canRead(nameOf(media), media.mimeType) ? media : null)
+
+function details(m: TgMessage): Partial<Message> {
+  const sound = soundOf(m.media)
+  const document = documentOf(m.media)
+  const link = linkOf(m.media)
+  const replyToId = m.replyToMessage?.id
+  return {
+    ...(pictureOf(m.media) ? { hasPhoto: true } : {}),
+    ...(link ? { link } : {}),
+    ...(replyToId ? { replyToId: String(replyToId) } : {}),
+    ...(sound ? { audio: { seconds: sound.duration } } : {}),
+    ...(document ? { file: { name: nameOf(document), mime: document.mimeType, size: document.fileSize ?? 0 } } : {}),
+    ...(m.media?.type === 'poll'
+      ? {
+          poll: {
+            question: m.media.question,
+            options: m.media.answers.map((a) => ({ text: a.text, votes: a.voters, chosen: a.chosen })),
+            multiple: m.media.isMultiple,
+            closed: m.media.isClosed,
+          },
+        }
+      : {}),
   }
 }
 
@@ -98,8 +144,7 @@ const toMessage = (m: TgMessage): Message => ({
   mentioned: m.isMention,
   text: describe(m),
   at: m.date.getTime(),
-  ...(pictureOf(m.media) ? { hasPhoto: true } : {}),
-  ...(m.media?.type === 'webpage' ? { link: linkOf(m.media) } : {}),
+  ...details(m),
 })
 
 const toChat = (d: Dialog): Chat => ({
@@ -166,6 +211,82 @@ class TelegramMessenger implements Messenger {
     return true
   }
 
+  async file(chatId: string, messageId: string) {
+    const [m] = await this.tg.getMessages(Number(chatId), Number(messageId))
+    const file = m && (soundOf(m.media) ?? documentOf(m.media))
+    return file && (file.fileSize ?? Infinity) <= MAX_DOWNLOAD ? this.tg.downloadAsBuffer(file) : null
+  }
+
+  async message(chatId: string, messageId: string) {
+    const [m] = await this.tg.getMessages(Number(chatId), Number(messageId))
+    return m && toMessage(m)
+  }
+
+  async sendMedia(chatId: string, media: Outgoing, opts: { replyToId?: string; caption?: string } = {}) {
+    const to = Number(chatId)
+    const params = { ...(opts.replyToId ? { replyTo: Number(opts.replyToId) } : {}), ...(opts.caption ? { caption: opts.caption } : {}) }
+    switch (media.type) {
+      case 'voice':
+        return toMessage(await this.tg.sendMedia(to, { type: 'voice', file: media.data, fileName: 'voice.ogg', fileMime: 'audio/ogg', duration: media.seconds }, params))
+      case 'file':
+        return toMessage(await this.tg.sendMedia(to, { type: 'document', file: media.data, fileName: media.name, fileMime: 'text/plain' }, params))
+      case 'poll':
+        return toMessage(await this.tg.sendMedia(to, { type: 'poll', question: media.question, answers: media.options, multiple: media.multiple, public: true }, params))
+      case 'sticker': {
+        const found = await this.tg.call({ _: 'messages.getStickers', emoticon: media.emoji, hash: Long.ZERO })
+        const stickers = found._ === 'messages.stickers' ? found.stickers.filter((d) => d._ === 'document') : []
+        const pick = any(stickers.slice(0, 15), 'sticker')
+        return toMessage(await this.tg.sendMedia(to, { _: 'inputMediaDocument', id: { _: 'inputDocument', id: pick.id, accessHash: pick.accessHash, fileReference: pick.fileReference } }, params))
+      }
+      default:
+        return this.sendFound(to, media.type === 'gif' ? 'gif' : 'pic', media.query, opts.replyToId)
+    }
+  }
+
+  /** @gif and @pic are Telegram's own search bots, the ones its apps use too. */
+  private async sendFound(to: number, bot: string, query: string, replyToId?: string) {
+    const peer = await this.tg.resolvePeer(to)
+    const found = await this.tg.call({ _: 'messages.getInlineBotResults', bot: await this.tg.resolveUser(bot), peer, query, offset: '' })
+    const pick = any(found.results.slice(0, 6), bot === 'gif' ? 'GIF' : 'picture')
+    const res = await this.tg.call({
+      _: 'messages.sendInlineBotResult',
+      peer,
+      hideVia: true,
+      ...(replyToId ? { replyTo: { _: 'inputReplyToMessage' as const, replyToMsgId: Number(replyToId) } } : {}),
+      randomId: Long.fromBytes([...randomBytes(8)]),
+      queryId: found.queryId,
+      id: pick.id,
+    })
+    const updates = 'updates' in res ? res.updates : []
+    const sent = updates.find((u) => u._ === 'updateNewMessage' || u._ === 'updateNewChannelMessage')
+    const [m] = sent ? await this.tg.getMessages(to, sent.message.id) : []
+    if (!m) throw new Error('Telegram did not confirm that it was sent')
+    return toMessage(m)
+  }
+
+  async edit(chatId: string, messageId: string, text: string) {
+    await this.tg.editMessage({ chatId: Number(chatId), message: Number(messageId), text })
+  }
+
+  async remove(chatId: string, messageIds: string[]) {
+    await this.tg.deleteMessagesById(Number(chatId), messageIds.map(Number), { revoke: true })
+  }
+
+  async forward(chatId: string, messageIds: string[], toChatId: string) {
+    const sent = await this.tg.forwardMessagesById({ fromChatId: Number(chatId), messages: messageIds.map(Number), toChatId: toChatId === 'me' ? 'me' : Number(toChatId) })
+    return sent.map(toMessage)
+  }
+
+  async pin(chatId: string, messageId: string, on: boolean) {
+    const target = { chatId: Number(chatId), message: Number(messageId) }
+    if (on) await this.tg.pinMessage({ ...target, notify: false, bothSides: true })
+    else await this.tg.unpinMessage(target)
+  }
+
+  async vote(chatId: string, messageId: string, options: number[]) {
+    await this.tg.sendVote({ chatId: Number(chatId), message: Number(messageId), options })
+  }
+
   async title(chatId: string) {
     return titleOf(await this.tg.getPeer(Number(chatId)))
   }
@@ -176,7 +297,8 @@ class TelegramMessenger implements Messenger {
   }
 
   onMessage(handler: (m: Message) => void) {
-    this.tg.onNewMessage.add((m) => handler(toMessage(m)))
+    // "Someone pinned a message" and the like are not messages anyone wrote.
+    this.tg.onNewMessage.add((m) => void (m.isService || handler(toMessage(m))))
   }
 }
 
