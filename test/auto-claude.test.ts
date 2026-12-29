@@ -285,7 +285,13 @@ it('reads along with Haiku, and lets Sonnet answer anyone who talks to the assis
   start()
   tg.receive('-301', 'and what do you think?', { sender: 'Sofia Melnyk', senderId: '203' })
   await until(() => expect(tg.sent).toHaveLength(1))
-  expect(calls().map((c) => [c.args[c.args.indexOf('--model') + 1], c.input.addressed])).toEqual([['haiku', 'unclear'], ['sonnet', 'yes']])
+  expect(calls().map((c) => [c.args[c.args.indexOf('--model') + 1], c.input.addressed])).toEqual([['haiku', 'unclear'], ['sonnet', 'unclear']])
+  expect(calls().map((c) => c.input.sorting)).toEqual([true, undefined])
+  // Now it takes part, so the better model reads along itself.
+  reply({ action: 'ignore' })
+  tg.receive('-301', 'the sack is offended', { sender: 'Sofia Melnyk', senderId: '203' })
+  await until(() => expect(calls()).toHaveLength(3))
+  expect(calls()[2].args[calls()[2].args.indexOf('--model') + 1]).toBe('sonnet')
 })
 
 it('fetches the forecast when Claude asks for it, then answers from it', async () => {

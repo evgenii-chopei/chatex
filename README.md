@@ -42,7 +42,7 @@ In the Assistant tab you give Claude a name, a character and the chats where you
 - You can have it do something later, once or every day, weekday, week or month. The plans are listed in the Assistant tab. Chatex must be running at that time.
 - With "Can start a conversation" on, it may write first, at most once a day in a chat. This is off by default.
 - With "Voice messages" on, it listens to voice messages, videos and recordings up to 15 minutes, and can answer by voice. This runs on your computer with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), NVIDIA Parakeet v3 and Supertonic 3. The models are one download of about 620 MB. Claude gets only the words.
-- It uses Claude Sonnet when someone talks to it, and Haiku for reading along and for rules.
+- It uses Claude Sonnet when someone talks to it and while it takes part in a conversation, so it notices hints and nicknames. When it has not written for 30 messages, Haiku reads along first and calls Sonnet when something could be about it. Rules use Haiku.
 - It runs through background answers and does not depend on the auto-replies switch.
 
 ### Background answers

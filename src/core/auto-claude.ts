@@ -18,6 +18,8 @@ const STALE_MS = 5 * 60_000
 const HISTORY = 20
 /** The assistant lives in its chats, so it gets more of the conversation. */
 const ASSISTANT_HISTORY = 100
+/** It is part of the conversation if it wrote one of this many last messages. */
+const TAKES_PART = 30
 /** At least this long between two emoji on what others write. */
 const REACTION_GAP_MS = 3 * 60_000
 const MAX_PHOTOS = 4
@@ -414,13 +416,16 @@ export class AutoClaude {
       now: new Date().toString(),
       addressed: item.unclear ? 'unclear' : 'yes',
     }
+    // Hints and nicknames are easy to miss. While it takes part in the talk, the better model listens itself.
+    const takesPart = history.slice(-TAKES_PART).some((m) => m.outgoing && this.service.isMine(m))
+    if (assistant && item.unclear && !item.incoming!.own && !takesPart) question.sorting = true
     this.runs.push(Date.now())
     // Others in the chat can make it search, but only the user can make it open an address.
     const allowed = assistant && settings.assistantWeb
     const web: WebTool[] = !allowed ? [] : item.incoming!.own && !item.task ? ['WebSearch', 'WebFetch'] : ['WebSearch']
     const options: Parameters<typeof askClaude>[2] & object = {
       // Talking with the user deserves the better model. Reading along does not.
-      model: assistant && (item.incoming!.own || !item.unclear) ? 'sonnet' : 'haiku',
+      model: assistant && !question.sorting ? 'sonnet' : 'haiku',
       timeoutMs: allowed ? this.timeoutMs * 2 : this.timeoutMs, // a search takes longer
       signal,
       web,
@@ -439,11 +444,12 @@ export class AutoClaude {
       this.runs.push(Date.now())
       return askClaude(path, question, options)
     })
-    if (assistant && options.model === 'haiku' && (result.action !== 'ignore' || result.reaction || result.mood)) {
+    if (question.sorting && (result.action !== 'ignore' || result.reaction || result.mood)) {
       // Haiku found something worth a reply or a feeling. The better model understands people and jokes better.
       if (!this.current(id, messageId)) return null
       options.model = 'sonnet'
-      if (result.action !== 'ignore') question.addressed = 'yes'
+      // Haiku may be wrong, so "addressed" stays unclear and the better model decides again.
+      delete question.sorting
       this.runs.push(Date.now())
       result = await askClaude(path, question, options)
     }
