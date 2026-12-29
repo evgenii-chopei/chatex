@@ -12,7 +12,7 @@ Your Telegram chats, with auto-replies and a door for Claude. Chatex is a deskto
 You need Node.js 22 or newer.
 
 ```sh
-npm install
+npm ci
 npm start        # the real app
 npm run demo     # invented chats, no Telegram account needed
 ```
