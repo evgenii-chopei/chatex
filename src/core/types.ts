@@ -22,12 +22,22 @@ export interface Message {
   mentioned: boolean
   text: string
   at: number
-  /** It has a photo that can be fetched with `photo`. */
+  /** It has a picture that can be fetched with `photo`: a photo, a sticker, or the cover of a video or link. */
   hasPhoto?: boolean
+  /** What the messenger's own preview says about a link in the message. */
+  link?: LinkPreview
+}
+
+export interface LinkPreview {
+  url: string
+  site?: string
+  title?: string
+  author?: string
+  description?: string
 }
 
 export interface Photo {
-  type: 'image/jpeg' | 'image/png'
+  type: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'
   data: Uint8Array
 }
 
@@ -51,7 +61,7 @@ export interface Messenger {
   listChats(opts: ListOptions): Promise<Chat[]>
   readChat(chatId: string, opts: { limit: number; beforeId?: string }): Promise<Message[]>
   search(query: string, opts: { chatId?: string; limit: number }): Promise<Message[]>
-  /** The photo in a message, or null if there is none any more. */
+  /** The picture of a message, or null if there is none any more. */
   photo(chatId: string, messageId: string): Promise<Photo | null>
   /** Puts an emoji on a message. False if the user already reacted to it, which stays as it is. */
   react(chatId: string, messageId: string, emoji: string): Promise<boolean>

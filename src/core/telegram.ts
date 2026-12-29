@@ -1,5 +1,5 @@
-import { MemoryStorage, TelegramClient, Thumbnail, tl, type Dialog, type Message as TgMessage, type Peer } from '@mtcute/node'
-import type { Account, Chat, ChatKind, ListOptions, Message, Messenger, Photo } from './types'
+import { MemoryStorage, TelegramClient, Thumbnail, tl, type Dialog, type FileLocation, type Message as TgMessage, type Peer, type Photo as TgPhoto } from '@mtcute/node'
+import type { Account, Chat, ChatKind, ListOptions, LinkPreview, Message, Messenger, Photo } from './types'
 
 export interface Credentials {
   apiId: number
@@ -25,12 +25,65 @@ const titleOf = (p: Peer) => (isSelf(p) ? 'Saved Messages' : p.displayName)
 
 const describe = (m: TgMessage): string => {
   if (m.isService) return '[service message]'
-  const media = m.media && m.media.type !== 'webpage' ? `[${m.media.type.replaceAll('_', ' ')}]` : ''
+  const type = m.media?.type === 'video' && m.media.isAnimation ? 'gif' : m.media?.type
+  const media = type && type !== 'webpage' ? `[${type.replaceAll('_', ' ')}${m.media?.type === 'sticker' ? ` ${m.media.emoji}` : ''}]` : ''
   return [media, m.text].filter(Boolean).join(' ')
 }
 
-/** Photos set to disappear are left alone: a copy must not go anywhere. */
-const photoOf = (m: TgMessage) => (m.media?.type === 'photo' && !m.media.ttlSeconds ? m.media : null)
+type Media = TgMessage['media']
+/** Claude takes pictures up to 5 MB. */
+const MAX_PICTURE = 4_000_000
+
+/** The biggest still preview. The outline and the blurred strip have no width. */
+const cover = (thumbnails: readonly Thumbnail[]) =>
+  thumbnails.filter((t) => !t.isVideo && t.width > 0).sort((a, b) => b.width - a.width)[0] ?? null
+
+// 1280 pixels is plenty for reading a photo. The original can be several times bigger.
+const sized = (p: TgPhoto) => p.getThumbnail(Thumbnail.THUMB_1280x1280_BOX) ?? p.getThumbnail(Thumbnail.THUMB_800x800_BOX) ?? p
+
+/** What shows a message as a picture. Media set to disappear is left alone: a copy must not go anywhere. */
+export function pictureOf(media: Media): FileLocation | null {
+  switch (media?.type) {
+    case 'photo':
+      return media.ttlSeconds ? null : sized(media)
+    case 'video':
+      if (media.ttlSeconds) return null
+      return media.videoCover ? sized(media.videoCover) : cover(media.thumbnails)
+    case 'sticker':
+      return media.sourceType === 'static' ? media : cover(media.thumbnails)
+    case 'document':
+      return /^image\/(jpeg|png|webp|gif)$/.test(media.mimeType) && (media.fileSize ?? Infinity) <= MAX_PICTURE ? media : cover(media.thumbnails)
+    case 'webpage': {
+      const { photo, document } = media.preview
+      return photo ? sized(photo) : document ? cover(document.thumbnails) : null
+    }
+    default:
+      return null
+  }
+}
+
+/** Telegram has already read the page, so this works for sites that turn other readers away. */
+export function linkOf(media: Media): LinkPreview | undefined {
+  if (media?.type !== 'webpage') return undefined
+  const { url, siteName, title, author, description } = media.preview
+  return {
+    url,
+    ...(siteName ? { site: siteName } : {}),
+    ...(title ? { title } : {}),
+    ...(author ? { author } : {}),
+    ...(description ? { description: description.slice(0, 1000) } : {}),
+  }
+}
+
+/** Telegram does not say what format a preview has, and Claude refuses a picture with the wrong label. */
+export function pictureType(data: Uint8Array): Photo['type'] | null {
+  const head = Buffer.from(data.subarray(0, 12)).toString('latin1')
+  if (head.startsWith('\xff\xd8\xff')) return 'image/jpeg'
+  if (head.startsWith('\x89PNG')) return 'image/png'
+  if (head.startsWith('GIF8')) return 'image/gif'
+  if (head.startsWith('RIFF') && head.endsWith('WEBP')) return 'image/webp'
+  return null
+}
 
 const toMessage = (m: TgMessage): Message => ({
   id: String(m.id),
@@ -45,7 +98,8 @@ const toMessage = (m: TgMessage): Message => ({
   mentioned: m.isMention,
   text: describe(m),
   at: m.date.getTime(),
-  ...(photoOf(m) ? { hasPhoto: true } : {}),
+  ...(pictureOf(m.media) ? { hasPhoto: true } : {}),
+  ...(m.media?.type === 'webpage' ? { link: linkOf(m.media) } : {}),
 })
 
 const toChat = (d: Dialog): Chat => ({
@@ -97,11 +151,11 @@ class TelegramMessenger implements Messenger {
 
   async photo(chatId: string, messageId: string): Promise<Photo | null> {
     const [m] = await this.tg.getMessages(Number(chatId), Number(messageId))
-    const photo = m && photoOf(m)
-    if (!photo) return null
-    // 1280 pixels is plenty for reading a photo. The original can be several times bigger.
-    const size = photo.getThumbnail(Thumbnail.THUMB_1280x1280_BOX) ?? photo.getThumbnail(Thumbnail.THUMB_800x800_BOX) ?? photo
-    return { type: 'image/jpeg', data: await this.tg.downloadAsBuffer(size) }
+    const picture = m && pictureOf(m.media)
+    if (!picture) return null
+    const data = await this.tg.downloadAsBuffer(picture)
+    const type = pictureType(data)
+    return type && { type, data }
   }
 
   async react(chatId: string, messageId: string, emoji: string) {

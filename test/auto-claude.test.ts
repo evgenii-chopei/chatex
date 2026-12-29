@@ -242,6 +242,18 @@ it('answers even if the chat allows no reactions', async () => {
   expect(service.activity().some((a) => a.kind === 'failed')).toBe(false)
 })
 
+it('waits for the preview of a new link and passes it on', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  start()
+  const link = { url: 'https://www.tiktok.com/@a/video/1', site: 'TikTok', title: 'A cat on a robot vacuum' }
+  auto.previewWaitMs = 50
+  const m = tg.receive('-301', 'https://www.tiktok.com/@a/video/1', { outgoing: true })
+  setTimeout(() => Object.assign(m, { link, hasPhoto: true }), 10)
+  await until(() => expect(tg.sent).toHaveLength(1))
+  const seen = JSON.parse(calls()[0].input.message.content[0].text).history.at(-1)
+  expect(seen).toMatchObject({ link, photo: 1 })
+})
+
 it('still answers when a photo cannot be loaded', async () => {
   service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
   tg.photo = async () => { throw new Error('gone') }

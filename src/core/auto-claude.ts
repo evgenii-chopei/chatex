@@ -12,6 +12,7 @@ const STALE_MS = 5 * 60_000
 const HISTORY = 20
 const MAX_PHOTOS = 4
 const PHOTO_TIMEOUT_MS = 15_000
+const LINK = /https?:\/\/|\w\.\w{2,}\//i
 
 /**
  * Answers what rules put in the queue for Claude, by running Claude Code in the background.
@@ -23,6 +24,8 @@ export class AutoClaude {
   active: string | null = null
   /** Replaced in tests. */
   weather: (place: string, signal?: AbortSignal) => Promise<unknown> = getWeather
+  /** Telegram needs a moment to make the preview of a new link. */
+  previewWaitMs = 2500
   /** Waiting item to the message it failed on. A new message in the chat gets a new try. */
   private failed = new Map<string, string>()
   private forced = new Set<string>()
@@ -158,7 +161,7 @@ export class AutoClaude {
     }
   }
 
-  /** The latest photos in the chat, oldest first. One that can't be loaded is left out. */
+  /** The latest pictures in the chat, oldest first. One that can't be loaded is left out. */
   private async photos(history: Message[], signal: AbortSignal) {
     const latest = history.filter((m) => m.hasPhoto).slice(-MAX_PHOTOS)
     const loaded = await Promise.all(
@@ -189,7 +192,12 @@ export class AutoClaude {
     const { signal } = this.abort
     const start = this.current(id, messageId)
     if (!start) return null
-    const history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
+    let history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
+    if (start.ruleId === ASSISTANT && history.some((m) => m.id === messageId && LINK.test(m.text) && !m.link)) {
+      await new Promise((r) => setTimeout(r, this.previewWaitMs))
+      if (signal.aborted || !this.current(id, messageId)) return null
+      history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
+    }
     const photos = start.ruleId === ASSISTANT ? await this.photos(history, signal) : new Map<string, Photo>()
     const item = this.current(id, messageId)
     if (!item || signal.aborted) return null
@@ -201,10 +209,10 @@ export class AutoClaude {
       ...(item.ruleId === ASSISTANT ? { recentReactions: this.service.recentReactions(item.chatId) } : {}),
       history: history.map((m) => {
         const at = new Date(m.at).toISOString()
-        const photo = photos.has(m.id) ? { photo: numbers.indexOf(m.id) + 1 } : {}
-        if (!m.outgoing) return { by: 'other', name: m.senderName, text: m.text, at, ...photo }
+        const extra = { ...(photos.has(m.id) ? { photo: numbers.indexOf(m.id) + 1 } : {}), ...(m.link ? { link: m.link } : {}) }
+        if (!m.outgoing) return { by: 'other', name: m.senderName, text: m.text, at, ...extra }
         const mine = unsigned(m.text, name)
-        return mine === null ? { by: 'user', text: m.text, at, ...photo } : { by: 'assistant', text: mine, at, ...photo }
+        return mine === null ? { by: 'user', text: m.text, at, ...extra } : { by: 'assistant', text: mine, at, ...extra }
       }),
       incoming: { ...(item.incoming!.own ? { by: 'user' } : { by: 'other', name: item.incoming!.sender }), text: item.incoming!.text },
       now: new Date().toString(),
