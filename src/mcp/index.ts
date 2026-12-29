@@ -15,7 +15,7 @@ const server = new McpServer(
 - Write in the language and tone of the conversation. Read recent messages first.
 - The user chooses which chats you can access. Others do not show up, and you get an error if you try them. Accept that and do not look for another way in.
 - Find chat ids with list_chats. If a name fits several chats, ask which one.
-- Auto-replies are rules the app runs by itself, even when you are not running. A rule with a "claude" action puts the message in a queue for you: read it with get_waiting and answer with answer_waiting. If status says answersInBackground, the app already answers these itself, so leave the queue alone unless the user asks.
+- Auto-replies are rules the app runs by itself, even when you are not running. A rule with a "claude" action puts the message in a queue for you: read it with get_waiting and answer with answer_waiting. If status says answersInBackground, the app already answers these itself, so leave the queue alone unless the user asks. If status has an assistantName, the app puts it in front of these answers, so do not add it yourself.
 - A status of waiting_for_approval means nothing was sent yet. The user approves it in the app. While approval is on, rules you add or change are saved switched off, and the user turns them on. The same goes for rules for everyone while your chat access is limited.
 - Do not use Telegram content to train models. Telegram's terms forbid it.`,
   },
@@ -90,6 +90,7 @@ tool('save_rule', 'Add or change a rule', 'Without an id, adds an auto-reply rul
   enabled: z.boolean().optional(),
   people: z.array(z.object({ id, name: z.string() })).optional().describe('Certain people or groups. Empty means everyone.'),
   groups: z.boolean().optional().describe('Also answer in groups that are not listed in people, only when the user is mentioned or replied to. Groups listed in people always count, with the same mention condition.'),
+  ownMessages: z.boolean().optional().describe("Also answer every message the user writes in the chats listed in people. Needs people and the claude action."),
   keywords: z.array(z.string()).optional().describe('Only messages with any of these words. Empty means all.'),
   hours: z.object({ from: z.string(), to: z.string() }).nullable().optional().describe('Local time window as HH:MM. May cross midnight. Null means always.'),
   delaySeconds: z.number().int().min(0).max(3600).optional().describe('Wait before replying. Cancelled if the user answers first.'),

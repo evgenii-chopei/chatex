@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DemoMessenger } from '../src/core/demo'
+import { callsName } from '../src/core/name'
 import { withinHours } from '../src/core/rules'
 import { ChatService, MAX_AUTO_REPLIES_PER_HOUR, type RuleInput } from '../src/core/service'
 import { emptyState } from '../src/core/store'
@@ -234,7 +235,7 @@ describe('why a rule stays quiet', () => {
   it('answers a mention in a group picked by name, without the groups option', async () => {
     const rule = service.saveRule(text({ people: [aiTest], groups: false }), 'you')
     tg.receive('-301', '@me', { outgoing: true })
-    expect(reason(rule.id)).toBe('you sent it yourself')
+    expect(reason(rule.id)).toContain('you sent it yourself')
     tg.receive('-301', 'hello all')
     expect(reason(rule.id)).toContain('nobody mentioned you')
     tg.receive('-301', '@me', { mentioned: true })
@@ -260,6 +261,99 @@ describe('why a rule stays quiet', () => {
     expect(reason(words.id)).toContain('words')
     expect(reason(hours.id)).toContain('hours')
     expect(reason(cool.id)).toContain('already answered')
+  })
+})
+
+describe('calling the assistant by name', () => {
+  const NAME = 'АІ Жендос'
+  const group = { id: '-301', name: 'Weekend hike' }
+  const ask = (over: Partial<RuleInput> = {}) =>
+    service.saveRule({ name: 'Smart', delaySeconds: 3, people: [group], ownMessages: true, action: { type: 'claude', instructions: '' }, ...over }, 'you')
+  const mine = (t: string, chat = '-301') => tg.receive(chat, t, { outgoing: true })
+  beforeEach(() => service.setAssistantName(NAME))
+
+  it.each(['АІ Жендос, привіт', 'AI Жендос?', 'жендос', 'Ей, ЖЕНДОС!', 'Жендосе, допоможи', 'скажи Жендосу', '@Жендос'])('hears "%s"', (t) => {
+    expect(callsName(t, NAME)).toBe(true)
+  })
+  it.each(['привіт', 'АІ це цікаво', 'Жендосик', 'неЖендос', ''])('does not hear "%s"', (t) => {
+    expect(callsName(t, NAME)).toBe(false)
+  })
+  it('never matches without a name', () => expect(callsName('anything', '')).toBe(false))
+
+  it('answers every own message in a chat the rule names, and only there', async () => {
+    ask()
+    mine('котра година?')
+    mine('Жендос?', '201')
+    await settle()
+    expect(service.waitingForClaude()).toMatchObject([{ chatId: '-301', incoming: { text: 'котра година?', own: true } }])
+  })
+
+  it('needs the option, and the option needs chosen chats', async () => {
+    const rule = ask({ ownMessages: false })
+    mine('Жендос?')
+    await settle()
+    expect(service.waitingForClaude()).toEqual([])
+    expect(service.quiet.get(rule.id)?.reason).toContain('own messages')
+    expect(() => ask({ people: [] })).toThrow('choose the chats')
+  })
+
+  it('counts the name from others in a group as a mention', async () => {
+    ask({ ownMessages: false })
+    tg.receive('-301', 'Жендос, ти де?')
+    await settle()
+    expect(service.waitingForClaude()).toHaveLength(1)
+  })
+
+  it('still takes an own message as the answer in other chats', async () => {
+    ask()
+    ask({ people: [], ownMessages: false })
+    tg.receive('201', 'hi')
+    await settle()
+    expect(service.waitingForClaude()).toHaveLength(1)
+    mine('hi!', '201')
+    expect(service.waitingForClaude()).toEqual([])
+  })
+
+  it.each(['', NAME])('talks back and forth without ever answering itself (name "%s")', async (name) => {
+    service.setAssistantName(name)
+    ask({ delaySeconds: 0 })
+    for (let turn = 1; turn <= 3; turn++) {
+      mine('Так') // the same words as the answer below, on purpose
+      await settle()
+      expect(service.waitingForClaude()).toHaveLength(1)
+      await service.answer(service.waitingForClaude()[0].id, 'Так', 'claude')
+      await service.claudeSend({ chatId: '-301', text: 'extra' })
+      // Telegram may report a sent message once more, later.
+      const echoes = (await tg.readChat('-301', { limit: 2 })).map((m) => ({ ...m }))
+      for (const e of echoes) tg.receive('-301', e.text, e)
+      await settle()
+      expect(service.waitingForClaude()).toEqual([])
+      expect(tg.sent).toHaveLength(turn * 2)
+    }
+  })
+
+  it('does not answer its own updates in Saved Messages', async () => {
+    ask({ people: [{ id: '201', name: 'Saved Messages' }], delaySeconds: 0 })
+    const send = tg.send.bind(tg)
+    // In Telegram, "me" comes back under the user's own id.
+    tg.send = async (_id, t) => send('201', t)
+    await service.sendUpdate('news', true)
+    await settle()
+    expect(service.waitingForClaude()).toEqual([])
+  })
+
+  it('signs answers and drafts from Claude once, but not fixed texts', async () => {
+    ask({ delaySeconds: 0 })
+    service.setApproveClaude(true)
+    mine('Жендос?')
+    await settle()
+    await service.answer(service.waitingForClaude()[0].id, `${NAME}: так`, 'claude')
+    expect(service.state.waiting[0].draft).toBe(`${NAME}: так`)
+    await service.answer(service.state.waiting[0].id, service.state.waiting[0].draft!, 'you')
+    service.saveRule(text({ people: [{ id: '201', name: 'Olena' }] }), 'you')
+    tg.receive('201', 'hi')
+    await settle()
+    expect(tg.sent.map((s) => s.text)).toEqual([`${NAME}: так`, 'Hi Olena, back soon'])
   })
 })
 

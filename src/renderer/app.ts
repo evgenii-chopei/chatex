@@ -264,6 +264,7 @@ function entry(a: Activity): HTMLElement {
 const describeRule = (r: Rule) => {
   const parts = [r.people.length ? r.people.map((p) => p.name).join(', ') : 'Everyone']
   if (r.groups) parts.push(r.people.length ? 'also when they mention me in groups' : 'groups when mentioned')
+  if (r.ownMessages) parts.push('my own messages too')
   if (r.keywords.length) parts.push(`“${r.keywords.join('”, “')}”`)
   parts.push(r.hours ? `${r.hours.from} to ${r.hours.to}` : 'any time')
   return parts.join(' · ')
@@ -348,6 +349,8 @@ function editor(r: Partial<Rule>): HTMLElement {
   })
   const groups = h('input', { type: 'checkbox', checked: r.groups ?? false })
 
+  const own = h('input', { type: 'checkbox', checked: r.ownMessages ?? false })
+
   // When
   const keywords = h('input', { value: (r.keywords ?? []).join(', '), placeholder: 'Any message' })
   const limited = h('input', { type: 'checkbox', checked: Boolean(r.hours), onchange: () => (hours.hidden = !checked(limited)) })
@@ -362,6 +365,9 @@ function editor(r: Partial<Rule>): HTMLElement {
   const reply = h('textarea', { rows: 3, value: r.action?.type === 'text' ? r.action.text : '', placeholder: 'Hi {first_name}, I’ll write back in the morning.' })
   const instructions = h('textarea', { rows: 3, value: r.action?.type === 'claude' ? r.action.instructions : '', placeholder: 'Warm and short. Never promise a time I have not confirmed.' })
   const replyField = h('label', {}, 'Message', reply, h('small', {}, '{first_name} and {name} are filled in for you.'))
+  const ownField = h('div', {},
+    h('label', { className: 'inline' }, own, 'Answer my own messages too'),
+    h('small', {}, 'Lets you talk with Claude in the chats you chose above. It answers everything you write there, and never itself.'))
   const claudeField = h('label', {}, 'How should Claude answer?', instructions, h('small', {}, snap.state.settings.autoClaude ? 'Chatex asks Claude in the background.' : 'The message waits until you ask Claude to answer it. To have Chatex do that by itself, turn on background answers in the Claude tab.'))
 
   const delay = h('input', { type: 'number', min: 0, max: 3600, value: String(r.delaySeconds ?? 20) })
@@ -371,6 +377,7 @@ function editor(r: Partial<Rule>): HTMLElement {
   function sync() {
     replyField.hidden = checked(asClaude)
     claudeField.hidden = !checked(asClaude)
+    ownField.hidden = !checked(asClaude)
     if (!cooldownTouched) (cooldown as HTMLInputElement).value = checked(asClaude) ? '0' : '60'
   }
   sync()
@@ -384,6 +391,7 @@ function editor(r: Partial<Rule>): HTMLElement {
       enabled: r.enabled ?? true,
       people: picker.chosen(),
       groups: checked(groups),
+      ownMessages: checked(own) && checked(asClaude),
       keywords: val(keywords).split(',').map((k) => k.trim()).filter(Boolean),
       hours: checked(limited) ? { from: val(from), to: val(to) } : null,
       delaySeconds: Number(val(delay)),
@@ -398,7 +406,7 @@ function editor(r: Partial<Rule>): HTMLElement {
     h('h1', {}, r.id ? 'Edit auto-reply' : 'New auto-reply'),
     h('label', {}, 'Name', name),
     h('fieldset', {}, h('legend', {}, 'Who'), picker.el,
-      h('small', {}, 'In a group, Chatex answers only when someone else mentions you or replies to you.'),
+      h('small', {}, 'In a group, Chatex answers only when someone mentions you, replies to you or calls Claude by name.'),
       h('label', { className: 'inline' }, groups, 'Also in all other groups, when someone mentions me')),
     h('fieldset', {}, h('legend', {}, 'When'),
       h('label', {}, 'Only if the message has any of these words', keywords, h('small', {}, 'Separate words with commas.')),
@@ -407,7 +415,7 @@ function editor(r: Partial<Rule>): HTMLElement {
       h('div', { className: 'row' },
         h('label', { className: 'inline' }, asText, 'Send this message'),
         h('label', { className: 'inline' }, asClaude, 'Let Claude answer')),
-      replyField, claudeField,
+      replyField, claudeField, ownField,
       h('div', { className: 'row numbers' },
         h('label', {}, 'Wait first, seconds', delay),
         h('label', {}, 'At most once per chat every, minutes', cooldown)),
@@ -442,6 +450,17 @@ function autoCard(): HTMLElement {
     h('form', { className: 'row path', 'data-keep': true, onsubmit: (e: Event) => { e.preventDefault(); path.blur(); void call('setClaudePath', path.value) } },
       h('label', {}, 'Location of Claude Code', path),
       h('button', {}, 'Check again')))
+}
+
+function nameCard(): HTMLElement {
+  const { assistantName } = snap.state.settings
+  const name = h('input', { value: assistantName, maxLength: 40, placeholder: 'AI Max' }) as HTMLInputElement
+  return h('article', { className: 'card' },
+    h('strong', {}, 'Claude’s name in chats'),
+    h('small', {}, 'Answers from rules start with this name, so people know who is writing. Calling the name in a group counts as a mention.'),
+    h('form', { className: 'row path', 'data-keep': true, onsubmit: async (e: Event) => { e.preventDefault(); name.blur(); if (await call('setAssistantName', name.value)) toast('Name saved') } },
+      h('label', {}, 'Name', name),
+      h('button', {}, 'Save')))
 }
 
 function accessCard(access: Access): HTMLElement {
@@ -490,6 +509,7 @@ function claudePage(): Child[] {
       h('p', {}, 'Copies one command. Paste it in your terminal.'),
       h('div', { className: 'row' }, h('button', { onclick: async () => { if (await call('copyClaudeCode')) toast('Command copied') } }, 'Copy command'))),
     autoCard(),
+    nameCard(),
     accessCard(state.settings.access),
     h('h2', {}, 'Things to ask'),
     h('ul', { className: 'asks' },

@@ -93,6 +93,8 @@ export class DemoMessenger implements Messenger {
       at: Date.now(),
     }
     this.messages.push(m)
+    // The worst case: the update about a sent message arrives before send() returns.
+    for (const h of this.handlers) h(m)
     return m
   }
 
@@ -104,19 +106,19 @@ export class DemoMessenger implements Messenger {
 export function demoState(): State {
   const now = Date.now()
   return {
-    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, autoClaude: false, claudePath: '' },
+    settings: { autoReply: true, approveClaude: false, access: { mode: 'all', chats: [] }, assistantName: '', autoClaude: false, claudePath: '' },
     rules: [
       {
-        id: 'r1', name: 'Olena, any time', enabled: true, people: [{ id: '201', name: 'Olena Kovalenko' }], groups: false,
+        id: 'r1', name: 'Olena, any time', enabled: true, people: [{ id: '201', name: 'Olena Kovalenko' }], groups: false, ownMessages: false,
         keywords: [], hours: null, delaySeconds: 30, cooldownMinutes: 0,
         action: { type: 'claude', instructions: 'Warm and short. Check what we agreed earlier in the chat. Never promise a time I have not confirmed.' },
       },
       {
-        id: 'r2', name: 'Asleep', enabled: true, people: [], groups: false, keywords: [], hours: { from: '23:00', to: '07:30' },
+        id: 'r2', name: 'Asleep', enabled: true, people: [], groups: false, ownMessages: false, keywords: [], hours: { from: '23:00', to: '07:30' },
         delaySeconds: 20, cooldownMinutes: 480, action: { type: 'text', text: 'Hi {first_name}, I’m asleep right now. I’ll write back in the morning.' },
       },
       {
-        id: 'r3', name: 'Invoices', enabled: false, people: [], groups: false, keywords: ['invoice', 'рахунок'], hours: null,
+        id: 'r3', name: 'Invoices', enabled: false, people: [], groups: false, ownMessages: false, keywords: ['invoice', 'рахунок'], hours: null,
         delaySeconds: 20, cooldownMinutes: 60, action: { type: 'text', text: 'Got it, thank you. I’ll take care of it this week.' },
       },
     ],

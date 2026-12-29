@@ -12,6 +12,7 @@ export function claudeApi(service: ChatService, telegram: () => TelegramStatus):
           telegram: t.step === 'online' ? { connected: true, account: t.account } : { connected: false, step: t.step },
           autoReply: service.state.settings.autoReply,
           claudeNeedsApproval: service.state.settings.approveClaude,
+          assistantName: service.state.settings.assistantName || null,
           answersInBackground: service.state.settings.autoClaude,
           chatAccess: service.state.settings.access.mode === 'all' ? 'all chats' : 'limited by the user',
           rules: service.claudeRules().length,

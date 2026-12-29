@@ -121,6 +121,7 @@ async function main() {
     setAutoReply: (on: boolean) => service.setAutoReply(on, 'you'),
     setApproveClaude: (on: boolean) => service.setApproveClaude(on),
     setAutoClaude: (on: boolean) => auto.setOn(on),
+    setAssistantName: (name: string) => service.setAssistantName(name),
     setClaudePath: (path: string) => auto.setPath(path),
     checkClaude: () => auto.check(),
     retryClaude: (id: string) => auto.retry(id),

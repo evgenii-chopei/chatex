@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
+import { signed, unsigned } from './name'
 import { PROTECTED_CHATS, fillTemplate, pickRule, quietRules } from './rules'
 import type { Access, Activity, Message, Messenger, Rule, State, Waiting } from './types'
 
@@ -10,6 +11,9 @@ const MAX_WAITING = 200
 export const MAX_AUTO_REPLIES_PER_HOUR = 30
 /** Messages older than this arrived while the app was off. Answering them now would look odd. */
 const STALE_MS = 5 * 60_000
+/** How long a sent message is remembered, to recognise it when Telegram reports it back. */
+const ECHO_MS = 10 * 60_000
+const MAX_TEXT = 4096
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM')
 
@@ -19,6 +23,7 @@ export const ruleInput = z.object({
   enabled: z.boolean().default(true),
   people: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
   groups: z.boolean().default(false),
+  ownMessages: z.boolean().default(false),
   keywords: z.array(z.string().trim().min(1)).default([]),
   hours: z.object({ from: time, to: time }).nullable().default(null),
   delaySeconds: z.number().int().min(0).max(3600).default(20),
@@ -41,7 +46,8 @@ type Actor = 'claude' | 'you'
  */
 export class ChatService extends EventEmitter {
   private messenger: Messenger | null = null
-  private pending = new Map<string, NodeJS.Timeout>()
+  private pending = new Map<string, { timer: NodeJS.Timeout; own: boolean }>()
+  private sent: { chatId: string; text: string; id?: string; at: number }[] = []
   private lastReply = new Map<string, number>()
   private recentAuto: number[] = []
   /** Per rule, the last message it did not answer and why. For the window only, never saved. */
@@ -70,7 +76,7 @@ export class ChatService extends EventEmitter {
 
   detach() {
     this.messenger = null
-    for (const t of this.pending.values()) clearTimeout(t)
+    for (const p of this.pending.values()) clearTimeout(p.timer)
     this.pending.clear()
   }
 
@@ -79,6 +85,34 @@ export class ChatService extends EventEmitter {
   private get chat(): Messenger {
     if (!this.messenger) throw new Error('Telegram is not connected. Open Chatex and sign in first.')
     return this.messenger
+  }
+
+  /**
+   * The only way a message leaves Chatex. It remembers the text before sending, because Telegram
+   * may report the message back before the send finishes, and Chatex must never answer itself.
+   */
+  private async send(chatId: string, text: string, opts: { replyToId?: string } = {}): Promise<Message> {
+    const entry: (typeof this.sent)[number] = { chatId, text: text.trim(), at: Date.now() }
+    this.sent = [...this.sent.filter((s) => s.at > Date.now() - ECHO_MS), entry]
+    try {
+      const m = await this.chat.send(chatId, text, opts)
+      entry.id = m.id
+      entry.chatId = m.chatId
+      return m
+    } catch (e) {
+      this.sent = this.sent.filter((s) => s !== entry)
+      throw e
+    }
+  }
+
+  private isEcho(m: Message) {
+    // The signature is a second lock: whatever happens to the ids, a signed answer is never a question.
+    if (unsigned(m.text, this.state.settings.assistantName) !== null) return true
+    return this.sent.some((s) =>
+      s.id === undefined // still being sent, so only the text is known
+        ? s.text === m.text.trim() && (s.chatId === m.chatId || s.chatId === 'me')
+        : s.id === m.id && s.chatId === m.chatId,
+    )
   }
 
   /** For the window, where the user picks from all their chats. */
@@ -133,7 +167,7 @@ export class ChatService extends EventEmitter {
       const item = this.hold(input.chatId, await this.chat.title(input.chatId), input.text)
       return { status: 'waiting_for_approval' as const, id: item.id }
     }
-    const sent = await this.chat.send(input.chatId, input.text, { replyToId: input.replyToId })
+    const sent = await this.send(input.chatId, input.text, { replyToId: input.replyToId })
     this.settle(input.chatId)
     this.log({
       kind: 'claude_reply',
@@ -168,6 +202,8 @@ export class ChatService extends EventEmitter {
   async answer(id: string, text: string, by: Actor) {
     const item = this.take(id)
     if (by === 'claude') {
+      text = signed(text, this.state.settings.assistantName)
+      if (text.length > MAX_TEXT) throw new Error('The answer is too long for one Telegram message.')
       this.assertClaudeMay(item.chatId)
       if (item.kind === 'for_you') throw new Error('This draft is waiting for the user, not for Claude.')
       if (this.state.settings.approveClaude) {
@@ -178,7 +214,7 @@ export class ChatService extends EventEmitter {
     // Take it off the queue before sending, so two answers can't both go out.
     this.drop(id)
     try {
-      await this.chat.send(item.chatId, text, { replyToId: item.incoming?.id })
+      await this.send(item.chatId, text, { replyToId: item.incoming?.id })
     } catch (e) {
       this.state.waiting.push(item)
       this.changed()
@@ -254,7 +290,12 @@ export class ChatService extends EventEmitter {
     const rule: Rule = {
       ...parsed,
       id: existing?.id ?? randomUUID(),
+      // A fixed text in reply to oneself makes no sense.
+      ownMessages: parsed.ownMessages && parsed.action.type === 'claude',
       cooldownMinutes: parsed.cooldownMinutes ?? (parsed.action.type === 'claude' ? 0 : 60),
+    }
+    if (rule.ownMessages && !rule.people.length) {
+      throw new Error('To answer your own messages, choose the chats this rule is for. Otherwise it would answer everywhere you write.')
     }
     // A rule from Claude must not become a way around approval, or a way to write to chats
     // it has no access to. The user looks at it and switches it on.
@@ -303,6 +344,15 @@ export class ChatService extends EventEmitter {
     this.log({ kind: 'rule_change', by: 'you', summary: `You turned answers in the background ${on ? 'on' : 'off'}` })
   }
 
+  /** User only. */
+  setAssistantName(name: string) {
+    name = name.trim().replace(/\s+/g, ' ')
+    if (name.length > 40) throw new Error('Use at most 40 characters for the name.')
+    if (name && !/\p{L}{2}/u.test(name)) throw new Error('The name needs at least two letters.')
+    this.state.settings.assistantName = name
+    this.changed()
+  }
+
   /** User only: this decides which program runs. */
   setClaudePath(path: string) {
     this.state.settings.claudePath = path
@@ -346,7 +396,7 @@ export class ChatService extends EventEmitter {
 
   async sendUpdate(text: string, alsoTelegram: boolean) {
     // Saved Messages only ever reaches the user, so approval does not apply.
-    if (alsoTelegram) await this.chat.send('me', text)
+    if (alsoTelegram) await this.send('me', text)
     this.log({ kind: 'update', by: 'claude', summary: text })
     this.emit('update', text)
   }
@@ -360,37 +410,39 @@ export class ChatService extends EventEmitter {
   }
 
   private handle(m: Message) {
+    if (m.outgoing && this.isEcho(m)) return
+    const name = this.state.settings.assistantName
     if (this.state.settings.autoReply) {
-      for (const { rule, reason } of quietRules(this.state.rules, m, this.now())) this.noteQuiet(rule, m, reason)
+      for (const { rule, reason } of quietRules(this.state.rules, m, this.now(), name)) this.noteQuiet(rule, m, reason)
     }
-    if (m.outgoing) {
-      this.settle(m.chatId)
-      return
-    }
-    if (!this.state.settings.autoReply) return
-    if (this.now().getTime() - m.at > STALE_MS) return
     // Never hand Claude a chat it may not see. A fixed reply can still answer there.
     const usable = this.state.rules.filter((r) => r.action.type === 'text' || this.claudeMay(m.chatId))
-    const rule = pickRule(usable, m, this.now())
+    const fresh = this.state.settings.autoReply && this.now().getTime() - m.at <= STALE_MS
+    const rule = fresh ? pickRule(usable, m, this.now(), name) : undefined
+    // An own message that a rule answers is a question. Any other one means the user answered.
+    if (m.outgoing && !rule) this.settle(m.chatId, true)
     if (!rule) return
 
     const key = `${rule.id}:${m.chatId}`
     // While a question is already waiting for Claude, fold follow-ups into it.
     const open = this.state.waiting.find((w) => w.kind === 'for_claude' && w.chatId === m.chatId)
     if (rule.action.type === 'claude' && open?.incoming) {
-      open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000), at: m.at }
+      open.incoming = { id: m.id, sender: m.senderName, text: `${open.incoming.text}\n${m.text}`.slice(-4000), at: m.at, own: open.incoming.own && m.outgoing }
       this.changed()
       return
     }
     if (this.inCooldown(rule, key)) return this.noteQuiet(rule, m, `it already answered this chat in the last ${rule.cooldownMinutes} minutes`)
     this.noteQuiet(rule, m, null)
-    clearTimeout(this.pending.get(key))
+    clearTimeout(this.pending.get(key)?.timer)
     this.pending.set(
       key,
-      setTimeout(() => {
-        this.pending.delete(key)
-        void this.run(rule, m, key)
-      }, rule.delaySeconds * 1000),
+      {
+        own: m.outgoing,
+        timer: setTimeout(() => {
+          this.pending.delete(key)
+          void this.run(rule, m, key)
+        }, rule.delaySeconds * 1000),
+      },
     )
   }
 
@@ -411,7 +463,7 @@ export class ChatService extends EventEmitter {
           kind: 'for_claude' as const,
           chatId: m.chatId,
           chatTitle: m.chatTitle,
-          incoming: { id: m.id, sender: m.senderName, text: m.text, at: m.at },
+          incoming: { id: m.id, sender: m.senderName, text: m.text, at: m.at, own: m.outgoing },
           instructions: rule.action.instructions,
           ruleName: rule.name,
         },
@@ -439,7 +491,7 @@ export class ChatService extends EventEmitter {
     this.lastReply.set(key, Date.now())
     const text = fillTemplate(rule.action.text, m)
     try {
-      await this.chat.send(m.chatId, text)
+      await this.send(m.chatId, text)
       this.log({ ...base, kind: 'auto_reply', summary: `“${rule.name}” answered ${m.chatTitle}`, outgoing: text })
     } catch (e) {
       this.log({ ...base, kind: 'failed', summary: `Could not answer ${m.chatTitle}: ${(e as Error).message}` })
@@ -447,19 +499,22 @@ export class ChatService extends EventEmitter {
   }
 
   /** Someone answered this chat, so anything still planned for it is moot. */
-  private settle(chatId: string) {
-    this.cancelPending((_, id) => id === chatId)
-    const left = this.state.waiting.filter((w) => w.chatId !== chatId || w.kind !== 'for_claude')
+  private settle(chatId: string, keepOwn = false) {
+    // What the user asked the assistant is not answered by the user writing more.
+    this.cancelPending((_, id, own) => id === chatId && !(keepOwn && own))
+    const left = this.state.waiting.filter(
+      (w) => w.chatId !== chatId || w.kind !== 'for_claude' || (keepOwn && w.incoming?.own),
+    )
     if (left.length !== this.state.waiting.length) {
       this.state.waiting = left
       this.changed()
     }
   }
 
-  private cancelPending(match: (ruleId: string, chatId: string) => boolean) {
-    for (const [key, timer] of this.pending) {
+  private cancelPending(match: (ruleId: string, chatId: string, own: boolean) => boolean) {
+    for (const [key, { timer, own }] of this.pending) {
       const cut = key.indexOf(':')
-      if (match(key.slice(0, cut), key.slice(cut + 1))) {
+      if (match(key.slice(0, cut), key.slice(cut + 1), own)) {
         clearTimeout(timer)
         this.pending.delete(key)
       }

@@ -1,4 +1,5 @@
 import { ClaudeError, askClaude, checkClaude, type Answer, type ClaudeStatus, type Question } from './claude-cli'
+import { unsigned } from './name'
 import type { ChatService } from './service'
 import type { Waiting } from './types'
 
@@ -142,10 +143,17 @@ export class AutoClaude {
     const history = await this.service.claudeReadChat(start.chatId, { limit: HISTORY })
     const item = this.current(id, messageId)
     if (!item || signal.aborted) return null
+    const name = this.service.state.settings.assistantName
     const question: Question = {
       instructions: item.instructions ?? '',
-      history: history.map((m) => ({ from: m.outgoing ? 'me' : m.senderName, text: m.text, at: new Date(m.at).toISOString() })),
-      incoming: { from: item.incoming!.sender, text: item.incoming!.text },
+      ...(name ? { assistant: name } : {}),
+      history: history.map((m) => {
+        const at = new Date(m.at).toISOString()
+        if (!m.outgoing) return { by: 'other', name: m.senderName, text: m.text, at }
+        const mine = unsigned(m.text, name)
+        return mine === null ? { by: 'user', text: m.text, at } : { by: 'assistant', text: mine, at }
+      }),
+      incoming: { ...(item.incoming!.own ? { by: 'user' } : { by: 'other', name: item.incoming!.sender }), text: item.incoming!.text },
     }
     this.runs.push(Date.now())
     const result = await askClaude(this.service.state.settings.claudePath, question, { timeoutMs: this.timeoutMs, signal })

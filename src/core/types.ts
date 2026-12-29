@@ -63,6 +63,8 @@ export interface Rule {
   people: { id: string; name: string }[]
   /** Answer in groups too, but only when the user is mentioned or replied to. */
   groups: boolean
+  /** Also answer the user's own messages, in chats picked by name only. For the claude action. */
+  ownMessages: boolean
   /** Any of these words, case-insensitive. Empty means any message. */
   keywords: string[]
   /** Local time window, "HH:MM". May cross midnight. */
@@ -81,7 +83,7 @@ export interface Waiting {
   kind: 'for_claude' | 'for_you'
   chatId: string
   chatTitle: string
-  incoming?: { id: string; sender: string; text: string; at?: number }
+  incoming?: { id: string; sender: string; text: string; at?: number; own?: boolean }
   instructions?: string
   draft?: string
   ruleName?: string
@@ -121,6 +123,8 @@ export interface Settings {
   /** Hold everything Claude writes until the user approves it in the app. */
   approveClaude: boolean
   access: Access
+  /** What Claude is called in chats. Its queued answers start with this. Empty means no name. */
+  assistantName: string
   /** Run Claude Code in the background for messages that wait for Claude. */
   autoClaude: boolean
   /** Where Claude Code is. Empty means look in the usual places. */

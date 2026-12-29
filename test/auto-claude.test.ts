@@ -75,13 +75,30 @@ it('answers with only this chat, no tools and an empty folder', async () => {
   tg.receive('201', 'Dinner at 8?')
   await until(() => expect(tg.sent).toMatchObject([{ chatId: '201', text: 'Sure!' }]))
   const [call] = calls()
-  expect(call.input).toMatchObject({ instructions: 'be kind', incoming: { from: 'Olena Kovalenko', text: 'Dinner at 8?' } })
+  expect(call.input).toMatchObject({ instructions: 'be kind', incoming: { by: 'other', name: 'Olena Kovalenko', text: 'Dinner at 8?' } })
   expect(JSON.stringify(call.input)).not.toContain('Marko')
   expect(call.args[call.args.indexOf('--tools') + 1]).toBe('')
   expect(call.args).toContain('--strict-mcp-config')
   expect(call.args[call.args.indexOf('--setting-sources') + 1]).toBe('')
   expect(call.files).toEqual([])
   expect(service.state.waiting).toEqual([])
+})
+
+it('answers the user in a group as a named assistant, and tells its own messages apart', async () => {
+  service.setAssistantName('АІ Жендос')
+  service.saveRule({ id: service.state.rules[0].id, people: [{ id: '-301', name: 'Weekend hike' }], ownMessages: true }, 'you')
+  reply({ action: 'answer', text: 'Жендос тут' })
+  start()
+  tg.receive('-301', 'ти тут?', { outgoing: true })
+  await until(() => expect(tg.sent).toMatchObject([{ chatId: '-301', text: 'АІ Жендос: Жендос тут' }]))
+  await quiet()
+  expect(calls()).toHaveLength(1)
+  tg.receive('-301', 'а ще?', { outgoing: true })
+  await until(() => expect(tg.sent).toHaveLength(2))
+  const { input } = calls()[1]
+  expect(input).toMatchObject({ assistant: 'АІ Жендос', incoming: { by: 'user' } })
+  expect(input.history.map((m: any) => m.by)).toEqual(['other', 'user', 'assistant', 'user'])
+  expect(input.history[2].text).toBe('Жендос тут')
 })
 
 it('skips with a reason', async () => {

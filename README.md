@@ -21,6 +21,14 @@ npm run demo     # invented chats, no Telegram account needed
 2. **Sign in.** On your phone, open Telegram, Settings, Devices, Link Desktop Device, and scan the code.
 3. **Connect Claude.** In the Claude tab, press Connect to Claude and then Install. For Claude Code, press Copy command and paste it in a terminal.
 
+### A name for Claude
+
+Set a name in the Claude tab, for example "АІ Жендос". Answers that Claude gives through rules then start with it, and calling the name in a group counts as a mention. "Жендос" alone works too, with Ukrainian endings and with Cyrillic or Latin "АІ".
+
+### Talking with Claude in a chat
+
+A rule that lets Claude answer has the option "Answer my own messages too". With it, Claude answers everything you write in the chats that rule names, with no need to call it. Both of you write from the same account, so Chatex remembers what it sent and never answers that. A message that starts with the name and a colon also counts as Claude's.
+
 ### Background answers
 
 Off by default. You need [Claude Code](https://code.claude.com/docs) on the same computer, signed in with `claude auth login`. Then turn on "Answer in the background" in the Claude tab.
