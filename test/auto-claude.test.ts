@@ -209,6 +209,7 @@ it('reacts to messages, with or without an answer', async () => {
   reply({ action: 'answer', text: 'Nope', reaction: '👎' })
   tg.receive('-301', 'Pineapple pizza?', { outgoing: true })
   await until(() => expect(tg.reactions).toHaveLength(2))
+  expect(calls().map((c) => c.input.recentReactions)).toEqual([[], ['🔥']])
   expect(tg.sent).toHaveLength(1)
 })
 

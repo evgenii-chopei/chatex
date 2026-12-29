@@ -165,7 +165,13 @@ export class ChatService extends EventEmitter {
       chatTitle: item.chatTitle,
       incoming: item.incoming.text,
       outgoing: emoji,
+      reaction: true,
     })
+  }
+
+  /** The assistant's latest reactions in this chat, newest last. */
+  recentReactions(chatId: string): string[] {
+    return this.state.activity.filter((a) => a.chatId === chatId && a.reaction).slice(-5).map((a) => a.outgoing!)
   }
 
   async claudeSearch(query: string, opts: { chatId?: string; limit?: number } = {}) {

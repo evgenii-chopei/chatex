@@ -124,6 +124,8 @@ export interface Activity {
   chatTitle?: string
   incoming?: string
   outgoing?: string
+  /** `outgoing` is an emoji put on the message, not a text. */
+  reaction?: boolean
   ruleId?: string
 }
 

@@ -198,6 +198,7 @@ export class AutoClaude {
     const question: Question = {
       instructions: item.instructions ?? '',
       ...(name ? { assistant: name } : {}),
+      ...(item.ruleId === ASSISTANT ? { recentReactions: this.service.recentReactions(item.chatId) } : {}),
       history: history.map((m) => {
         const at = new Date(m.at).toISOString()
         const photo = photos.has(m.id) ? { photo: numbers.indexOf(m.id) + 1 } : {}
