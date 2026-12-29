@@ -53,6 +53,8 @@ export interface Messenger {
   search(query: string, opts: { chatId?: string; limit: number }): Promise<Message[]>
   /** The photo in a message, or null if there is none any more. */
   photo(chatId: string, messageId: string): Promise<Photo | null>
+  /** Puts an emoji on a message. False if the user already reacted to it, which stays as it is. */
+  react(chatId: string, messageId: string, emoji: string): Promise<boolean>
   /** The real name of a chat, never one that Claude supplied. */
   title(chatId: string): Promise<string>
   send(chatId: string, text: string, opts?: { replyToId?: string }): Promise<Message>

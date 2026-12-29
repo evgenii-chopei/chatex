@@ -104,6 +104,14 @@ class TelegramMessenger implements Messenger {
     return { type: 'image/jpeg', data: await this.tg.downloadAsBuffer(size) }
   }
 
+  async react(chatId: string, messageId: string, emoji: string) {
+    const [m] = await this.tg.getMessages(Number(chatId), Number(messageId))
+    // A new reaction would replace the one the user chose.
+    if (!m || m.reactions?.reactions.some((r) => r.order !== null)) return false
+    await this.tg.sendReaction({ chatId: Number(chatId), message: Number(messageId), emoji })
+    return true
+  }
+
   async title(chatId: string) {
     return titleOf(await this.tg.getPeer(Number(chatId)))
   }

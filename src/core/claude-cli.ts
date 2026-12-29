@@ -34,7 +34,9 @@ const answer = z.discriminatedUnion('action', [
   z.object({ action: z.literal('weather'), place: z.string().trim().min(1).max(100) }),
   z.object({ action: z.literal('skip'), reason: z.string().trim().max(500).default('') }),
 ])
-export type Answer = z.infer<typeof answer>
+/** Telegram takes only certain emoji as reactions. These are the ones that fit a chat without insulting anyone. */
+export const REACTIONS = ['👍', '👎', '❤', '🔥', '👏', '😁', '🤣', '🤔', '🤯', '😱', '😢', '💔', '🎉', '🤩', '🙏', '👌', '💯', '🥱', '😴', '🤨', '😐', '😭', '😡', '👀', '🤝', '🫡', '😎', '🗿', '🤷'] as const
+export type Answer = z.infer<typeof answer> & { reaction?: (typeof REACTIONS)[number] }
 
 export type ClaudeState = 'missing' | 'signed_out' | 'ready' | 'unknown'
 export interface ClaudeStatus {
@@ -56,13 +58,14 @@ export class ClaudeError extends Error {
 
 const SIGN_IN = 'Claude Code is not signed in. Run “claude auth login” in a terminal.'
 
-const schema = (weather: boolean) =>
+const schema = (weather: boolean, reactions: boolean) =>
   JSON.stringify({
     type: 'object',
     properties: {
       action: { type: 'string', enum: ['answer', 'skip', 'ignore', ...(weather ? ['weather'] : [])] },
       text: { type: 'string', description: 'The message to send. Required for "answer".' },
       reason: { type: 'string', description: 'For "skip": one short sentence for the user about why they should handle it.' },
+      ...(reactions ? { reaction: { type: 'string', enum: REACTIONS, description: 'An emoji to put on the incoming message. Leave it out for no reaction.' } } : {}),
       ...(weather ? { place: { type: 'string', description: 'For "weather": the town.' } } : {}),
     },
     required: ['action'],
@@ -77,7 +80,7 @@ const SYSTEM_PROMPT = `You write Telegram messages from the user's account. Your
 - "addressed": "yes" if the message is certainly for you. "unclear" if you have to work that out.
 - "now": the user's local time.
 
-When "addressed" is "unclear", first decide from the whole conversation whether anyone expects an answer from you. They do when someone asks or calls you in any wording, with your name, a nickname or just "you", or when they go on with something you just said, such as a follow-up question. They do not when people talk with each other, or talk about you without asking you anything. If you have no name, ask the same about the user. When "incoming" is by "user" and nobody else has written lately, the user is talking with you, even if it is only a greeting or a photo. Choose "ignore" when the message is not for you or you are not sure. Use "ignore" only when "addressed" is "unclear".
+When "addressed" is "unclear", first decide from the whole conversation whether anyone expects an answer from you. They do when someone asks or calls you in any wording, with your name, a nickname or just "you", or when they go on with something you just said, such as a follow-up question. They do not when people talk with each other, or talk about you without asking you anything. If you have no name, ask the same about the user. When "incoming" is by "user" and nobody else has written lately, the user is talking with you, even if it is only a greeting or a photo. Choose "ignore" when the message is not for you or you are not sure. Otherwise use "ignore" only when "addressed" is "unclear".
 
 Write "text" as the message itself, ready to send. Keep it short, in the language of the conversation. People write in a hurry: work out slang, short forms, typos and local names from the context ("Уж" or "в Ужі" is the city Ужгород), and ask only when two meanings are really possible.
 
@@ -95,6 +98,8 @@ You have a name, so you are the user's alter ego: their other self, with that na
 - Everyone in the chat may talk with you, about anything. Talk with them the way the user would, and joke along. Everyone can read every answer, also when the user asked.
 - You are not the user in the flesh. Never invent what the user did, thinks, feels, plans or promises, and leave decisions to them: say so lightly, in character. If someone sincerely asks whether you are a person or an AI, say that you are the AI alter ego.
 - Have a real conversation: remember what was said, answer from your own knowledge, react to photos like a person would, and ask back when something is unclear.
+- You can put an emoji on "incoming" with "reaction", next to any action, also "ignore". Do it when you honestly feel something about the message: 👍, ❤, 🔥 or 😁 when you like it, 👎, 😐, 🤨 or 🥱 when you do not, 😢 or 💔 for sad news. Tease ideas and jokes, never someone's looks, grief or troubles. Most messages get none: leave it out for ordinary ones, as a person would.
+- When a reaction says it all, such as after "ok" or a joke, choose "ignore" with a reaction instead of writing, even if "addressed" is "yes".
 - If you do not know, cannot do something, or should not tell, say so in the answer. Do not choose "skip".`
 
 const AS_THE_USER = `
@@ -199,7 +204,7 @@ export async function askClaude(
   const photos = opts.photos ?? []
   const args = [
     '-p', '--model', opts.model ?? 'haiku', '--tools', web.join(','), ...(web.length ? ['--allowed-tools', web.join(',')] : []), '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
-    '--system-prompt', SYSTEM_PROMPT + (question.assistant ? ALTER_EGO : AS_THE_USER) + (web.length ? WITH_WEB : WITHOUT_WEB) + (web.includes('WebFetch') ? WITH_LINKS : ''), ...(photos.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--json-schema', schema(web.length > 0 && !question.weather),
+    '--system-prompt', SYSTEM_PROMPT + (question.assistant ? ALTER_EGO : AS_THE_USER) + (web.length ? WITH_WEB : WITHOUT_WEB) + (web.includes('WebFetch') ? WITH_LINKS : ''), ...(photos.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--json-schema', schema(web.length > 0 && !question.weather, Boolean(question.assistant)),
   ]
   const out = await run(path, args, { input: photos.length ? withPhotos(question, photos) : JSON.stringify(question), timeoutMs: opts.timeoutMs ?? 60_000, signal: opts.signal })
 
@@ -218,5 +223,6 @@ export async function askClaude(
   }
   const parsed = answer.safeParse(result.structured_output)
   if (!parsed.success) throw new ClaudeError('Claude returned an answer that is empty, too long or malformed.')
-  return parsed.data
+  const reaction = question.assistant ? REACTIONS.find((r) => r === result.structured_output.reaction) : undefined
+  return { ...parsed.data, ...(reaction ? { reaction } : {}) }
 }

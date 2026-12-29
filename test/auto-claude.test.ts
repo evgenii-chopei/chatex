@@ -197,6 +197,50 @@ it('shows the assistant photos from the chat, but not rules', async () => {
   expect(content[2]).toMatchObject({ type: 'image', source: { type: 'base64', media_type: 'image/png' } })
 })
 
+it('reacts to messages, with or without an answer', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  reply({ action: 'ignore', reaction: '🔥' })
+  start()
+  const m = tg.receive('-301', 'We made it to the top!', { sender: 'Sofia Melnyk', senderId: '203' })
+  await until(() => expect(tg.reactions).toEqual([{ chatId: '-301', messageId: m.id, emoji: '🔥' }]))
+  expect(tg.sent).toEqual([])
+  expect(service.activity().at(-1)).toMatchObject({ outgoing: '🔥' })
+
+  reply({ action: 'answer', text: 'Nope', reaction: '👎' })
+  tg.receive('-301', 'Pineapple pizza?', { outgoing: true })
+  await until(() => expect(tg.reactions).toHaveLength(2))
+  expect(tg.sent).toHaveLength(1)
+})
+
+it('does not react with unknown emoji, under approval, or for rules', async () => {
+  start()
+  reply({ action: 'answer', text: 'Hi', reaction: '👍' })
+  tg.receive('201', 'hello')
+  await until(() => expect(tg.sent).toHaveLength(1))
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  reply({ action: 'answer', text: 'Hi', reaction: 'x' })
+  tg.receive('-301', 'hello', { outgoing: true })
+  await until(() => expect(tg.sent).toHaveLength(2))
+  service.setApproveClaude(true)
+  reply({ action: 'answer', text: 'Hi', reaction: '👍' })
+  tg.receive('-301', 'again', { outgoing: true })
+  await until(() => expect(service.state.waiting).toHaveLength(1))
+  await quiet()
+  expect(tg.reactions).toEqual([])
+})
+
+it('answers even if the chat allows no reactions', async () => {
+  service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
+  tg.react = async () => { throw new Error('REACTION_INVALID') }
+  reply({ action: 'answer', text: 'Hi', reaction: '👍' })
+  start()
+  tg.receive('-301', 'hello', { outgoing: true })
+  await until(() => expect(tg.sent).toHaveLength(1))
+  await quiet()
+  expect(problems).toEqual([])
+  expect(service.activity().some((a) => a.kind === 'failed')).toBe(false)
+})
+
 it('still answers when a photo cannot be loaded', async () => {
   service.saveAssistant({ name: 'Bot', chats: [{ id: '-301', name: 'Weekend hike' }], character: '', web: true })
   tg.photo = async () => { throw new Error('gone') }

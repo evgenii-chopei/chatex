@@ -152,6 +152,22 @@ export class ChatService extends EventEmitter {
     return this.chat.photo(chatId, messageId)
   }
 
+  /** A reaction comes from the user's account like a message does, so approval applies: then there is none. */
+  async claudeReact(item: Waiting, emoji: string) {
+    this.assertClaudeMay(item.chatId)
+    if (!item.incoming || this.state.settings.approveClaude) return
+    if (!(await this.chat.react(item.chatId, item.incoming.id, emoji))) return
+    this.log({
+      kind: 'claude_reply',
+      by: 'claude',
+      summary: `Claude reacted in ${item.chatTitle}`,
+      chatId: item.chatId,
+      chatTitle: item.chatTitle,
+      incoming: item.incoming.text,
+      outgoing: emoji,
+    })
+  }
+
   async claudeSearch(query: string, opts: { chatId?: string; limit?: number } = {}) {
     const { chatId, limit = 30 } = opts
     if (chatId) this.assertClaudeMay(chatId)

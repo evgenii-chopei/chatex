@@ -478,7 +478,7 @@ function assistantPage(): Child[] {
 
   return [
     h('h1', {}, rule ? `Talk with ${who}` : 'Talk with your alter ego'),
-    h('p', { className: 'meta' }, 'Write in Telegram from your own account, and your alter ego writes back in the same chat. Everyone there can talk with it, and it sees photos. It works out from the conversation when someone is talking to it, and it never answers itself.'),
+    h('p', { className: 'meta' }, 'Write in Telegram from your own account, and your alter ego writes back in the same chat. Everyone there can talk with it, it sees photos, and it reacts with emoji. It works out from the conversation when someone is talking to it, and it never answers itself.'),
     rule && !settings.autoClaude && h('p', { className: 'note' }, 'Background answers are off, so it stays silent. ',
       h('button', { className: 'link', onclick: () => call('setAutoClaude', true) }, 'Turn them on')),
     rule && settings.approveClaude && h('p', { className: 'note' }, 'Each answer waits for your OK in Activity. ',

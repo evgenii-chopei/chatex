@@ -8,6 +8,7 @@ const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QD
 export class DemoMessenger implements Messenger {
   readonly name = 'Demo'
   readonly sent: { chatId: string; text: string; replyToId?: string }[] = []
+  readonly reactions: { chatId: string; messageId: string; emoji: string }[] = []
   private handlers: ((m: Message) => void)[] = []
   private messages: Message[] = []
   private nextId = 1
@@ -77,6 +78,11 @@ export class DemoMessenger implements Messenger {
   async photo(chatId: string, messageId: string): Promise<Photo | null> {
     if (!this.messages.some((m) => m.chatId === chatId && m.id === messageId && m.hasPhoto)) return null
     return { type: 'image/png', data: Buffer.from(PIXEL, 'base64') }
+  }
+
+  async react(chatId: string, messageId: string, emoji: string) {
+    this.reactions.push({ chatId, messageId, emoji })
+    return true
   }
 
   async title(chatId: string) {

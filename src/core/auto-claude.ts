@@ -142,6 +142,8 @@ export class AutoClaude {
       } else if (result.action === 'ignore') this.service.dismiss(id, 'claude', 'No answer needed')
       else this.service.dismiss(id, 'claude', result.reason)
       this.lastProblem = ''
+      // Some chats allow no reactions or only certain ones. That is not worth an error.
+      if (result.reaction && now.ruleId === ASSISTANT) await this.service.claudeReact(now, result.reaction).catch(() => {})
     } catch (e) {
       const item = this.current(id, messageId)
       if (!this.on || !item || !this.allowed(item)) return
